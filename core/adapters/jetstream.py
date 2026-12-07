@@ -25,6 +25,12 @@ COMMAND = "ai.invoke.generic"
 COMPLETION_SUBJECT = "alkemio.ai.engine.completion"
 
 
+def _envelope_uuid(value: object) -> UUID:
+    if not isinstance(value, str):
+        raise ValueError("invocation envelope UUID must be a string")
+    return UUID(value)
+
+
 class JetStreamEngine:
     def __init__(self, nats_url: str, core_url: str, timeout: int) -> None:
         self.nats_url = nats_url
@@ -77,9 +83,11 @@ class JetStreamEngine:
     ) -> None:
         try:
             envelope = json.loads(message.data)
-            invocation = UUID(envelope["payload"]["invocation_id"])
-            source = UUID(envelope["payload"]["message_id"])
-            if envelope["v"] != 1 or envelope["kind"] != COMMAND or UUID(envelope["aggregate_id"]) != UUID(envelope["payload"]["room_id"]):
+            payload = envelope["payload"]
+            invocation = _envelope_uuid(payload["invocation_id"])
+            source = _envelope_uuid(payload["message_id"])
+            room = _envelope_uuid(payload["room_id"])
+            if envelope["v"] != 1 or envelope["kind"] != COMMAND or _envelope_uuid(envelope["aggregate_id"]) != room:
                 raise ValueError("unexpected invocation envelope")
         except (KeyError, TypeError, ValueError):
             logger.warning("Invalid VC invocation envelope")

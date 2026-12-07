@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -6,8 +7,28 @@ from uuid import uuid4
 import httpx
 import pytest
 
+import main
 from core.adapters.jetstream import COMPLETION_SUBJECT, JetStreamEngine
+from core.config import BaseConfig, LLMProvider
+from core.events.input import Input
 from core.events.response import Response
+from core.provider_factory import DEFAULT_MODELS
+
+
+@pytest.mark.parametrize("field", ["invocation_id", "message_id", "room_id", "aggregate_id"])
+async def test_non_string_uuid_terminates_delivery(field: str) -> None:
+    room = str(uuid4())
+    payload = {"invocation_id": str(uuid4()), "message_id": str(uuid4()), "room_id": room}
+    envelope = {"v": 1, "kind": "ai.invoke.generic", "aggregate_id": room, "payload": payload}
+    (envelope if field == "aggregate_id" else payload)[field] = 123
+    command = SimpleNamespace(data=json.dumps(envelope).encode(), term=AsyncMock())
+    client, handle = AsyncMock(), AsyncMock()
+
+    await JetStreamEngine("nats://test", "http://core.test", 5).deliver(client, command, handle)
+
+    command.term.assert_awaited_once_with()
+    client.get.assert_not_awaited()
+    handle.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -60,3 +81,40 @@ async def test_invocation_settles_after_completion_publish(status: int) -> None:
     else:
         command.ack_sync.assert_awaited_once()
         command.nak.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("provider", "deployed_model", "external_model", "expected_model"), [
+    (LLMProvider.mistral, "mistral-small-latest", None, DEFAULT_MODELS[LLMProvider.openai]),
+    (LLMProvider.mistral, "mistral-small-latest", "gpt-4o-mini", "gpt-4o-mini"),
+    (LLMProvider.openai, "gpt-4o-mini", None, "gpt-4o-mini"),
+])
+async def test_external_key_uses_model_for_selected_provider(
+    monkeypatch, provider, deployed_model, external_model, expected_model,
+) -> None:
+    config = BaseConfig(
+        plugin_type="generic", messaging_transport="jetstream", nats_url="nats://test",
+        core_internal_url="http://core.test", llm_provider=provider,
+        llm_model=deployed_model, llm_api_key="deployment-key",
+    )
+    model = Mock(invoke=Mock(return_value=SimpleNamespace(content="A reply")))
+    construct_model = Mock(return_value=model)
+    select_provider = Mock(return_value=construct_model)
+    monkeypatch.setattr("core.provider_factory._get_model_class", select_provider)
+
+    async def deliver_invocation(_transport, handle) -> None:
+        event = Input.model_validate({
+            "engine": "generic", "userID": str(uuid4()), "message": "Question",
+            "externalConfig": {"apiKey": "external-key", "model": external_model},
+        })
+        assert (await handle(event)).result == "A reply"
+
+    monkeypatch.setattr(JetStreamEngine, "start", deliver_invocation)
+    monkeypatch.setattr(main.HealthServer, "start", AsyncMock())
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda _signum, stop: stop())
+
+    await main._run(config)
+
+    assert select_provider.call_count == construct_model.call_count == 2
+    select_provider.assert_called_with(LLMProvider.openai)
+    assert construct_model.call_args.kwargs["model"] == expected_model
+    assert construct_model.call_args.kwargs["api_key"] == "external-key"

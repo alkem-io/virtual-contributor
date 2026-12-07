@@ -1142,12 +1142,15 @@ async def _run(config: BaseConfig) -> None:
         async def handle_invocation(event: Input):
             external = event.external_config
             if external and (external.api_key or external.model):
+                base_config = _resolve_plugin_llm_config(config)
                 overrides: dict[str, Any] = {"llm_provider": LLMProvider.openai}
                 if external.api_key:
                     overrides["llm_api_key"] = external.api_key
                 if external.model:
                     overrides["llm_model"] = external.model
-                llm_config = _resolve_plugin_llm_config(config).model_copy(update=overrides)
+                elif base_config.llm_provider != LLMProvider.openai:
+                    overrides["llm_model"] = None
+                llm_config = base_config.model_copy(update=overrides)
                 engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
                 return await engine.handle(event)
             return await plugin.handle(event)
