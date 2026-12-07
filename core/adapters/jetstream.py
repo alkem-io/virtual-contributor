@@ -11,7 +11,9 @@ from uuid import UUID
 
 import httpx
 import nats
+from nats.aio.client import Client as NATSClient
 from nats.aio.msg import Msg
+from nats.errors import Error as NATSError
 from nats.errors import TimeoutError as NATSTimeout
 from nats.js.api import ConsumerConfig
 
@@ -28,7 +30,7 @@ class JetStreamEngine:
         self.nats_url = nats_url
         self.core_url = core_url.rstrip("/")
         self.timeout = timeout
-        self.connection: nats.NATS | None = None
+        self.connection: NATSClient | None = None
         self.worker: asyncio.Task[None] | None = None
 
     async def start(self, handle: Callable[[Input], Awaitable[Response]]) -> None:
@@ -51,7 +53,7 @@ class JetStreamEngine:
                             await self.deliver(client, message, handle)
                     except NATSTimeout:
                         continue
-                    except (nats.errors.Error, nats.js.errors.Error):
+                    except NATSError:
                         logger.warning("VC JetStream delivery interrupted")
                         await asyncio.sleep(1)
 
@@ -85,7 +87,7 @@ class JetStreamEngine:
             return
 
         try:
-            admitted = await client.get(f"{self.core_url}/internal/ai/invocations/{invocation}", params={"message_id": source})
+            admitted = await client.get(f"{self.core_url}/internal/ai/invocations/{invocation}", params={"message_id": str(source)})
             if admitted.status_code == 404:
                 await message.ack_sync()
                 return
@@ -114,12 +116,12 @@ class JetStreamEngine:
             assert self.connection is not None
             try:
                 await self.connection.jetstream().publish(COMPLETION_SUBJECT, json.dumps(completion).encode())
-            except (nats.errors.Error, nats.js.errors.Error):
+            except NATSError:
                 logger.warning("VC completion could not be confirmed by JetStream")
                 await message.nak(delay=2)
                 return
             await message.ack_sync()
         finally:
             progress.cancel()
-            with suppress(asyncio.CancelledError, nats.errors.Error):
+            with suppress(asyncio.CancelledError, NATSError):
                 await progress
