@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from enum import Enum
+from typing import Literal
 
 import logging
 
@@ -36,6 +37,10 @@ class BaseConfig(BaseSettings):
 
     plugin_type: str = ""
     log_level: str = "INFO"
+
+    messaging_transport: Literal["rabbitmq", "jetstream"] = "rabbitmq"
+    nats_url: str | None = None
+    core_internal_url: str | None = None
 
     # RabbitMQ
     rabbitmq_host: str = "rabbitmq"
@@ -88,6 +93,14 @@ class BaseConfig(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
+        if self.messaging_transport == "jetstream":
+            if self.plugin_type.lower() != "generic":
+                raise ValueError("MESSAGING_TRANSPORT=jetstream requires PLUGIN_TYPE=generic")
+            if not self.nats_url or not self.nats_url.strip():
+                raise ValueError("NATS_URL is required when MESSAGING_TRANSPORT=jetstream")
+            if not self.core_internal_url or not self.core_internal_url.strip():
+                raise ValueError("CORE_INTERNAL_URL is required when MESSAGING_TRANSPORT=jetstream")
+
         # Backward compatibility: fall back to legacy Mistral env vars
         if self.llm_provider == LLMProvider.mistral:
             if not self.llm_api_key and self.mistral_api_key:
