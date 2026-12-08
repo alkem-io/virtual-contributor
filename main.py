@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings
 
-from core.config import BaseConfig, IngestSpaceConfig
+from core.config import BaseConfig, IngestSpaceConfig, LLMProvider
 from core.container import Container
 from core.domain.rerank import LexicalReranker
 from core.domain.rule_classifier import RuleQueryClassifier
@@ -1131,38 +1131,60 @@ async def _run(config: BaseConfig) -> None:
     await plugin.startup()
     logger.info("Plugin %s started", plugin.name)
 
-    # Transport
-    transport = RabbitMQAdapter(
-        host=config.rabbitmq_host,
-        port=config.rabbitmq_port,
-        user=config.rabbitmq_user,
-        password=config.rabbitmq_password,
-        exchange_name=config.rabbitmq_exchange,
-        heartbeat=config.rabbitmq_heartbeat,
-        max_retries=config.rabbitmq_max_retries,
-    )
-    await transport.connect()
-
-    # Router
-    router = Router(plugin_type=config.plugin_type)
-
     # Track in-flight pipeline tasks for graceful shutdown
     active_tasks: set[asyncio.Task] = set()
 
-    on_message = build_message_handler(
-        config=config,
-        plugin=plugin,
-        router=router,
-        transport=transport,
-        active_tasks=active_tasks,
-    )
+    if config.messaging_transport == "jetstream":
+        from core.adapters.jetstream import JetStreamEngine
+        from core.events.input import Input
+        from core.provider_factory import create_llm_adapter
 
-    # Start consuming with message handle exposed for ACK control
-    await transport.consume_with_message(config.rabbitmq_input_queue, on_message)
+        async def handle_invocation(event: Input):
+            external = event.external_config
+            if external and (external.api_key or external.model):
+                base_config = _resolve_plugin_llm_config(config)
+                overrides: dict[str, Any] = {}
+                if external.api_key:
+                    overrides = {
+                        "llm_provider": LLMProvider.openai,
+                        "llm_api_key": external.api_key,
+                        "llm_base_url": None,
+                    }
+                    if base_config.llm_provider != LLMProvider.openai or base_config.llm_base_url:
+                        overrides["llm_model"] = None
+                if external.model:
+                    overrides["llm_model"] = external.model
+                llm_config = base_config.model_copy(update=overrides)
+                engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
+                return await engine.handle(event)
+            return await plugin.handle(event)
+
+        assert config.nats_url and config.core_internal_url
+        transport = JetStreamEngine(config.nats_url, config.core_internal_url, config.pipeline_timeout)
+        await transport.start(handle_invocation)
+    else:
+        transport = RabbitMQAdapter(
+            host=config.rabbitmq_host,
+            port=config.rabbitmq_port,
+            user=config.rabbitmq_user,
+            password=config.rabbitmq_password,
+            exchange_name=config.rabbitmq_exchange,
+            heartbeat=config.rabbitmq_heartbeat,
+            max_retries=config.rabbitmq_max_retries,
+        )
+        await transport.connect()
+        on_message = build_message_handler(
+            config=config,
+            plugin=plugin,
+            router=Router(plugin_type=config.plugin_type),
+            transport=transport,
+            active_tasks=active_tasks,
+        )
+        await transport.consume_with_message(config.rabbitmq_input_queue, on_message)
 
     # Health server
     health = HealthServer(port=config.health_port)
-    health.add_check("rabbitmq", transport.is_connected)
+    health.add_check(config.messaging_transport, transport.is_connected)
     health.add_check("plugin", lambda: True)
     await health.start()
 
@@ -1184,8 +1206,10 @@ async def _run(config: BaseConfig) -> None:
     # Graceful shutdown
     logger.info("Shutting down...")
 
-    # Wait for in-flight pipeline tasks to complete (30s grace period)
-    if active_tasks:
+    # Stop JetStream intake and drain its active delivery before tearing down the plugin.
+    if config.messaging_transport == "jetstream":
+        await transport.close()
+    elif active_tasks:
         logger.info(
             "Waiting for %d in-flight pipeline task(s) to complete (30s grace)...",
             len(active_tasks),
@@ -1204,7 +1228,8 @@ async def _run(config: BaseConfig) -> None:
     await health.stop()
     await plugin.shutdown()
     await _shutdown_tracing_bounded()
-    await transport.close()
+    if config.messaging_transport != "jetstream":
+        await transport.close()
     logger.info("Shutdown complete")
 
 

@@ -253,6 +253,13 @@ curl http://localhost:8080/readyz    # Readiness probe (RabbitMQ + plugin status
 
 ## Configuration
 
+Generic virtual contributors can use Phoenix's JetStream transport. Set
+`PLUGIN_TYPE=generic`, `MESSAGING_TRANSPORT=jetstream`, `NATS_URL`, and
+`CORE_INTERNAL_URL` (the private, plain HTTP/2 Core listener). The engine reads
+the input for each invocation from that listener and publishes its completion
+on `alkemio.ai.engine.completion`. Broker commands contain invocation and
+message references. RabbitMQ remains the default transport.
+
 All configuration is via environment variables (or `.env` file). See `.env.example` for a complete reference.
 
 ### Core

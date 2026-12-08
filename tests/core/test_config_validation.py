@@ -48,6 +48,40 @@ class TestDefaultProvider:
         assert config.llm_provider == LLMProvider.mistral
 
 
+class TestMessagingTransport:
+    def test_existing_deployments_default_to_rabbitmq(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("MESSAGING_TRANSPORT", raising=False)
+        config = BaseConfig(_env_file=None, llm_api_key="key", plugin_type="expert")
+        assert config.messaging_transport == "rabbitmq"
+
+    def test_generic_deployment_selects_jetstream_from_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PLUGIN_TYPE", "generic")
+        monkeypatch.setenv("MESSAGING_TRANSPORT", "jetstream")
+        monkeypatch.setenv("NATS_URL", "nats://nats:4222")
+        monkeypatch.setenv("CORE_INTERNAL_URL", "http://core:8081")
+
+        config = BaseConfig(llm_api_key="key")
+
+        assert config.messaging_transport == "jetstream"
+        assert config.nats_url == "nats://nats:4222"
+        assert config.core_internal_url == "http://core:8081"
+
+    @pytest.mark.parametrize(
+        ("plugin", "url", "core_url", "setting"),
+        [
+            ("expert", "nats://nats:4222", "http://core:8081", "PLUGIN_TYPE"),
+            ("generic", "", "http://core:8081", "NATS_URL"),
+            ("generic", "nats://nats:4222", "", "CORE_INTERNAL_URL"),
+        ],
+    )
+    def test_jetstream_validates_its_required_settings(self, plugin: str, url: str, core_url: str, setting: str) -> None:
+        with pytest.raises(ValueError, match=setting):
+            BaseConfig(
+                llm_api_key="key", plugin_type=plugin, messaging_transport="jetstream",
+                nats_url=url, core_internal_url=core_url,
+            )
+
+
 class TestMissingApiKey:
     """Test missing API key raises error."""
 
