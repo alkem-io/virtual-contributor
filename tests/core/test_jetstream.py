@@ -83,20 +83,32 @@ async def test_invocation_settles_after_completion_publish(status: int) -> None:
         command.nak.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("provider", "deployed_model", "external_model", "expected_model"), [
-    (LLMProvider.mistral, "mistral-small-latest", None, DEFAULT_MODELS[LLMProvider.openai]),
-    (LLMProvider.mistral, "mistral-small-latest", "gpt-4o-mini", "gpt-4o-mini"),
-    (LLMProvider.openai, "gpt-4o-mini", None, "gpt-4o-mini"),
-])
-async def test_external_key_uses_model_for_selected_provider(
-    monkeypatch, provider, deployed_model, external_model, expected_model,
+@pytest.mark.parametrize(
+    ("provider", "base_url", "api_key", "external_model", "expected"),
+    [
+        (LLMProvider.mistral, "https://mistral.test", None, "another-model",
+         (LLMProvider.mistral, "deployment-key", "https://mistral.test", "another-model")),
+        (LLMProvider.openai, "https://compatible.test", None, "another-model",
+         (LLMProvider.openai, "deployment-key", "https://compatible.test", "another-model")),
+        (LLMProvider.mistral, None, "external-key", None,
+         (LLMProvider.openai, "external-key", None, DEFAULT_MODELS[LLMProvider.openai])),
+        (LLMProvider.mistral, "https://mistral.test", "external-key", "gpt-4o-mini",
+         (LLMProvider.openai, "external-key", None, "gpt-4o-mini")),
+        (LLMProvider.openai, "https://compatible.test", "external-key", None,
+         (LLMProvider.openai, "external-key", None, DEFAULT_MODELS[LLMProvider.openai])),
+        (LLMProvider.openai, None, "external-key", None,
+         (LLMProvider.openai, "external-key", None, "deployment-model")),
+    ],
+)
+async def test_external_overrides_keep_the_provider_route_consistent(
+    monkeypatch, provider, base_url, api_key, external_model, expected,
 ) -> None:
     config = BaseConfig(
         plugin_type="generic", messaging_transport="jetstream", nats_url="nats://test",
         core_internal_url="http://core.test", llm_provider=provider,
-        llm_model=deployed_model, llm_api_key="deployment-key",
+        llm_model="deployment-model", llm_api_key="deployment-key", llm_base_url=base_url,
     )
-    model = Mock(invoke=Mock(return_value=SimpleNamespace(content="A reply")))
+    model = Mock(invoke=Mock(return_value=SimpleNamespace(content="A reply")), async_client=None)
     construct_model = Mock(return_value=model)
     select_provider = Mock(return_value=construct_model)
     monkeypatch.setattr("core.provider_factory._get_model_class", select_provider)
@@ -104,7 +116,7 @@ async def test_external_key_uses_model_for_selected_provider(
     async def deliver_invocation(_transport, handle) -> None:
         event = Input.model_validate({
             "engine": "generic", "userID": str(uuid4()), "message": "Question",
-            "externalConfig": {"apiKey": "external-key", "model": external_model},
+            "externalConfig": {"apiKey": api_key, "model": external_model},
         })
         assert (await handle(event)).result == "A reply"
 
@@ -115,6 +127,47 @@ async def test_external_key_uses_model_for_selected_provider(
     await main._run(config)
 
     assert select_provider.call_count == construct_model.call_count == 2
-    select_provider.assert_called_with(LLMProvider.openai)
-    assert construct_model.call_args.kwargs["model"] == expected_model
-    assert construct_model.call_args.kwargs["api_key"] == "external-key"
+    options = construct_model.call_args.kwargs
+    assert (select_provider.call_args.args[0], options["api_key"], options.get("base_url"), options["model"]) == expected
+
+
+@pytest.mark.parametrize("state", ["idle", "active", "expired"])
+async def test_shutdown_stops_pulling_and_drains_the_active_delivery(monkeypatch, state) -> None:
+    entered, finish = asyncio.Event(), asyncio.Event()
+    completed = Mock()
+
+    async def fetch(*_args, **_kwargs):
+        if state == "idle":
+            entered.set()
+            await finish.wait()
+        return [Mock()]
+
+    async def deliver(*_args) -> None:
+        entered.set()
+        await finish.wait()
+        completed()
+
+    consumer = Mock(fetch=AsyncMock(side_effect=fetch))
+    connection = Mock(close=AsyncMock())
+    connection.jetstream.return_value.pull_subscribe = AsyncMock(return_value=consumer)
+    monkeypatch.setattr("core.adapters.jetstream.nats.connect", AsyncMock(return_value=connection))
+    if state == "expired":
+        monkeypatch.setattr("core.adapters.jetstream.SHUTDOWN_GRACE_SECONDS", 0)
+    engine = JetStreamEngine("nats://test", "http://core.test", 5)
+    monkeypatch.setattr(engine, "deliver", deliver)
+
+    await engine.start(AsyncMock())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    closing = asyncio.create_task(engine.close())
+    if state == "active":
+        await asyncio.sleep(0)
+        connection.close.assert_not_awaited()
+        finish.set()
+    await asyncio.wait_for(closing, timeout=1)
+
+    consumer.fetch.assert_awaited_once_with(1, timeout=1)
+    connection.close.assert_awaited_once_with()
+    if state == "active":
+        completed.assert_called_once_with()
+    else:
+        completed.assert_not_called()

@@ -23,6 +23,7 @@ from core.events.response import Response
 logger = logging.getLogger(__name__)
 COMMAND = "ai.invoke.generic"
 COMPLETION_SUBJECT = "alkemio.ai.engine.completion"
+SHUTDOWN_GRACE_SECONDS = 30
 
 
 def _envelope_uuid(value: object) -> UUID:
@@ -38,6 +39,8 @@ class JetStreamEngine:
         self.timeout = timeout
         self.connection: NATSClient | None = None
         self.worker: asyncio.Task[None] | None = None
+        self.stopping = False
+        self.delivering = False
 
     async def start(self, handle: Callable[[Input], Awaitable[Response]]) -> None:
         self.connection = await nats.connect(self.nats_url, max_reconnect_attempts=-1)
@@ -52,11 +55,15 @@ class JetStreamEngine:
 
         async def pull() -> None:
             async with httpx.AsyncClient(http1=False, http2=True, timeout=10, trust_env=False) as client:
-                while True:
+                while not self.stopping:
                     try:
                         messages = await consumer.fetch(1, timeout=1)
                         for message in messages:
-                            await self.deliver(client, message, handle)
+                            self.delivering = True
+                            try:
+                                await self.deliver(client, message, handle)
+                            finally:
+                                self.delivering = False
                     except NATSTimeout:
                         continue
                     except NATSError:
@@ -69,11 +76,18 @@ class JetStreamEngine:
         return bool(self.connection and self.connection.is_connected and self.worker and not self.worker.done())
 
     async def close(self) -> None:
+        self.stopping = True
         try:
-            if self.worker is not None:
-                self.worker.cancel()
+            worker = self.worker
+            if worker is not None:
+                if self.delivering:
+                    await asyncio.wait({worker}, timeout=SHUTDOWN_GRACE_SECONDS)
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.wait({worker}, timeout=5)
                 with suppress(asyncio.CancelledError):
-                    await self.worker
+                    if worker.done():
+                        worker.result()
         finally:
             if self.connection is not None:
                 await self.connection.close()

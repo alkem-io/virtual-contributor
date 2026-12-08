@@ -1143,13 +1143,17 @@ async def _run(config: BaseConfig) -> None:
             external = event.external_config
             if external and (external.api_key or external.model):
                 base_config = _resolve_plugin_llm_config(config)
-                overrides: dict[str, Any] = {"llm_provider": LLMProvider.openai}
+                overrides: dict[str, Any] = {}
                 if external.api_key:
-                    overrides["llm_api_key"] = external.api_key
+                    overrides = {
+                        "llm_provider": LLMProvider.openai,
+                        "llm_api_key": external.api_key,
+                        "llm_base_url": None,
+                    }
+                    if base_config.llm_provider != LLMProvider.openai or base_config.llm_base_url:
+                        overrides["llm_model"] = None
                 if external.model:
                     overrides["llm_model"] = external.model
-                elif base_config.llm_provider != LLMProvider.openai:
-                    overrides["llm_model"] = None
                 llm_config = base_config.model_copy(update=overrides)
                 engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
                 return await engine.handle(event)
@@ -1202,8 +1206,10 @@ async def _run(config: BaseConfig) -> None:
     # Graceful shutdown
     logger.info("Shutting down...")
 
-    # Wait for in-flight pipeline tasks to complete (30s grace period)
-    if active_tasks:
+    # Stop JetStream intake and drain its active delivery before tearing down the plugin.
+    if config.messaging_transport == "jetstream":
+        await transport.close()
+    elif active_tasks:
         logger.info(
             "Waiting for %d in-flight pipeline task(s) to complete (30s grace)...",
             len(active_tasks),
@@ -1222,7 +1228,8 @@ async def _run(config: BaseConfig) -> None:
     await health.stop()
     await plugin.shutdown()
     await _shutdown_tracing_bounded()
-    await transport.close()
+    if config.messaging_transport != "jetstream":
+        await transport.close()
     logger.info("Shutdown complete")
 
 
