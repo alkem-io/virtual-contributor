@@ -16,7 +16,7 @@ from core.domain.pipeline.chunk_strategy import (
     is_content,
     resolve_strategy,
 )
-from core.domain.pipeline.engine import PipelineContext
+from core.domain.pipeline.engine import PipelineContext, StoreDeadlineExceeded
 from core.domain.pipeline.prompts import (
     BOK_MAP_TEMPLATE,
     BOK_OVERVIEW_SYSTEM,
@@ -32,7 +32,6 @@ from core.ports.knowledge_store import KnowledgeStorePort
 from core.ports.llm import LLMPort
 
 logger = logging.getLogger(__name__)
-
 
 #: Document id of the whole-corpus overview, written by
 #: ``BodyOfKnowledgeSummaryStep``.
@@ -510,6 +509,8 @@ class ChangeDetectionStep:
     async def execute(self, context: PipelineContext) -> None:
         try:
             await self._detect(context)
+        except StoreDeadlineExceeded:
+            raise
         except Exception as exc:
             logger.warning(
                 "Change detection failed, treating all chunks as new: %s", exc
@@ -537,40 +538,70 @@ class ChangeDetectionStep:
             current_doc_ids.add(doc_id)
             chunks_by_doc.setdefault(doc_id, []).append(chunk)
 
-        # Get all existing document IDs from store (content chunks only)
-        all_existing = await self._store.get(
-            collection=context.collection_name,
-            include=["metadatas"],
-        )
-        existing_doc_ids: set[str] = set()
-        if all_existing.metadatas:
-            for meta in all_existing.metadatas:
-                doc_id_val = meta.get("documentId")
-                label = meta.get("embeddingType")
-                # These ids feed the removed-document set, and anything landing
-                # there is deleted outright. An unlabelled entry is treated as
-                # content, which is the safe default in general — but it cannot
-                # distinguish a passage from a summary, and deleting a summary
-                # is effectively permanent (one is regenerated only when its
-                # source document changes). So where, and only where, the label
-                # is missing, fall back to the synthetic id conventions.
-                #
-                # Scoped to the unlabelled case deliberately: document ids on
-                # the website path are page URLs, so a page whose slug happens
-                # to end in "-summary" would otherwise never be swept.
-                if label is None and _is_derived_document_id(doc_id_val):
-                    continue
-                if not is_content(label):
-                    continue
-                if doc_id_val:
-                    existing_doc_ids.add(doc_id_val)
+        if not context.collection_scan_attempted:
+            # A failed scan also counts: the engine retains its error and
+            # suppresses cleanup while later batches still check their documents.
+            context.collection_scan_attempted = True
+            # Get all existing document IDs from store (content chunks only)
+            all_existing = await self._store.get(
+                collection=context.collection_name,
+                include=["metadatas"],
+            )
+            # Absence is proven only by an empty collection or complete identity metadata.
+            if not all_existing.ids:
+                context.existing_store_document_ids = set()
+            elif (
+                all_existing.metadatas is not None
+                and len(all_existing.metadatas) == len(all_existing.ids)
+                and all(
+                    isinstance(meta.get("documentId"), str) and meta["documentId"]
+                    for meta in all_existing.metadatas
+                )
+            ):
+                context.existing_store_document_ids = {
+                    meta["documentId"] for meta in all_existing.metadatas
+                }
+            existing_doc_ids: set[str] = set()
+            if all_existing.metadatas:
+                for meta in all_existing.metadatas:
+                    doc_id_val = meta.get("documentId")
+                    label = meta.get("embeddingType")
+                    # These ids feed the removed-document set, and anything landing
+                    # there is deleted outright. An unlabelled entry is treated as
+                    # content, which is the safe default in general — but it cannot
+                    # distinguish a passage from a summary, and deleting a summary
+                    # is effectively permanent (one is regenerated only when its
+                    # source document changes). So where, and only where, the label
+                    # is missing, fall back to the synthetic id conventions.
+                    #
+                    # Scoped to the unlabelled case deliberately: document ids on
+                    # the website path are page URLs, so a page whose slug happens
+                    # to end in "-summary" would otherwise never be swept.
+                    if label is None and _is_derived_document_id(doc_id_val):
+                        continue
+                    if not is_content(label):
+                        continue
+                    if doc_id_val:
+                        existing_doc_ids.add(doc_id_val)
 
-        # Detect removed documents
-        all_ids = context.all_document_ids if context.all_document_ids else current_doc_ids
-        context.removed_document_ids = existing_doc_ids - all_ids
+            # Detect removed documents
+            all_ids = context.all_document_ids if context.all_document_ids else current_doc_ids
+            if not all_ids:
+                # An empty complete snapshot invalidates derived entries too,
+                # even if no source passages remain in the collection.
+                context.orphan_ids.update(all_existing.ids)
+                context.removed_document_ids.clear()
+            else:
+                context.removed_document_ids = existing_doc_ids - all_ids
 
         # Per-document change detection
         for doc_id, doc_chunks in chunks_by_doc.items():
+            if (
+                context.existing_store_document_ids is not None
+                and doc_id not in context.existing_store_document_ids
+            ):
+                context.changed_document_ids.add(doc_id)
+                continue
             existing = await self._store.get(
                 collection=context.collection_name,
                 where={"documentId": doc_id},
@@ -919,6 +950,8 @@ class BodyOfKnowledgeSummaryStep:
                 include=["metadatas"],
             )
             return len(result.ids) > 0
+        except StoreDeadlineExceeded:
+            raise
         except Exception:
             return False
 
@@ -955,13 +988,6 @@ class BodyOfKnowledgeSummaryStep:
                     chunks_by_doc.setdefault(chunk.metadata.document_id, []).append(chunk.content)
 
         if not seen_doc_ids:
-            # Corpus is empty — if documents were removed, mark the BoK
-            # summary for cleanup so OrphanCleanupStep deletes it.
-            if context.removed_document_ids:
-                context.orphan_ids.add("body-of-knowledge-summary-0")
-                logger.info(
-                    "Corpus empty after removals; marking BoK summary for cleanup"
-                )
             return
 
         # For each doc: prefer document_summaries, else concatenate raw chunk content
@@ -1063,6 +1089,8 @@ class BodyOfKnowledgeSummaryStep:
                     context.chunks_stored += 1
                     logger.info("BoK summary embedded and stored inline")
                     stored_inline = True
+                except StoreDeadlineExceeded:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "BoK inline persist failed, deferring to finalize "
@@ -1071,6 +1099,8 @@ class BodyOfKnowledgeSummaryStep:
 
             if not stored_inline:
                 context.chunks.append(bok_chunk)
+        except StoreDeadlineExceeded:
+            raise
         except Exception as exc:
             context.errors.append(
                 f"BodyOfKnowledgeSummaryStep: overview generation failed: {exc}"
@@ -1207,6 +1237,8 @@ class StoreStep:
                     embeddings=batch_embeddings,
                 )
                 context.chunks_stored += len(batch)
+            except StoreDeadlineExceeded:
+                raise
             except Exception as exc:
                 context.errors.append(
                     f"StoreStep: storage failed for batch {i // self._batch_size}: {exc}"
@@ -1236,13 +1268,17 @@ class OrphanCleanupStep:
         deleted = 0
 
         # Delete orphan chunk IDs
-        if context.orphan_ids:
+        orphan_ids = sorted(context.orphan_ids)
+        for i in range(0, len(orphan_ids), 50):
+            batch = orphan_ids[i : i + 50]
             try:
                 await self._store.delete(
                     collection=context.collection_name,
-                    ids=list(context.orphan_ids),
+                    ids=batch,
                 )
-                deleted += len(context.orphan_ids)
+                deleted += len(batch)
+            except StoreDeadlineExceeded:
+                raise
             except Exception as exc:
                 context.errors.append(
                     f"OrphanCleanupStep: failed to delete orphan chunks: {exc}"
@@ -1261,6 +1297,8 @@ class OrphanCleanupStep:
                     where={"documentId": f"{doc_id}{_SUMMARY_DOCUMENT_ID_SUFFIX}"},
                 )
                 deleted += 1
+            except StoreDeadlineExceeded:
+                raise
             except Exception as exc:
                 context.errors.append(
                     f"OrphanCleanupStep: failed to delete chunks for removed document {doc_id}: {exc}"

@@ -322,3 +322,14 @@ Every node type, edge form, and behaviour in this walkthrough is backed by a
 named passing test in `tests/core/domain/test_prompt_graph_conditional.py`,
 `tests/core/domain/test_prompt_graph_typed_nodes.py`, and
 `tests/plugins/test_workshop_payload.py`.
+
+
+## Phoenix Libra Flow worker
+
+Select `PLUGIN_TYPE=libra-flow` with the JetStream settings in the
+[worker guide](../phoenix-workers.md). Save `workshop-design.json` as
+`config.prompt_graph` in Core and link the intended workshop knowledge source.
+Core supplies `promptGraph`, `bodyOfKnowledgeID` and local `history` on every
+invocation. The container runs the unified graph implementation and never loads
+a local graph file. A missing graph fails explicitly. Multi-turn execution and
+retrieval are covered by `tests/plugins/test_libra_flow.py`.

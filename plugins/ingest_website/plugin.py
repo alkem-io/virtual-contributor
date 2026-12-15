@@ -17,6 +17,7 @@ from core.domain.pipeline import (
     OrphanCleanupStep,
     StoreStep,
 )
+from core.events.ingestion import CoreWebsiteIngestion
 from core.events.ingest_website import IngestWebsite, IngestWebsiteResult, IngestionResult
 from core.ports.embeddings import EmbeddingsPort
 from core.ports.knowledge_store import KnowledgeStorePort
@@ -42,6 +43,7 @@ class IngestWebsitePlugin:
         summarize_llm: LLMPort | None = None,
         bok_llm: LLMPort | None = None,
         chunk_threshold: int = 4,
+        process_pages_limit: int = 20,
         summarize_enabled: bool = True,
         summarize_concurrency: int = 8,
         ingest_batch_size: int = 5,
@@ -66,7 +68,7 @@ class IngestWebsitePlugin:
         self._chunk_overlap = chunk_overlap
         self._summary_length = summary_length
         self._ingest_batch_size = max(1, ingest_batch_size)
-        self._page_limit = 20  # Default, can be overridden by config
+        self._page_limit = process_pages_limit
 
     async def startup(self) -> None:
         logger.info("IngestWebsitePlugin started")
@@ -81,7 +83,9 @@ class IngestWebsitePlugin:
             collection_name = f"{netloc}-knowledge"
 
             # Crawl
-            pages = await crawl(event.base_url, page_limit=self._page_limit)
+            pages = await crawl(
+                event.base_url, page_limit=self._page_limit, require_complete=isinstance(event, CoreWebsiteIngestion),
+            )
 
             # Convert to Documents
             documents = []
@@ -109,27 +113,6 @@ class IngestWebsitePlugin:
                 for doc, text in zip(documents, cleaned):
                     doc.content = text
                 documents = [d for d in documents if d.content.strip()]
-
-            if not documents:
-                # Crawl/extract succeeded but produced zero documents — run
-                # cleanup pipeline to remove any previously stored chunks.
-                logger.info(
-                    "Website %s produced zero documents; running cleanup pipeline for collection %s",
-                    event.base_url,
-                    collection_name,
-                )
-                cleanup_engine = IngestEngine(steps=[
-                    ChangeDetectionStep(knowledge_store_port=self._knowledge_store),
-                    OrphanCleanupStep(knowledge_store_port=self._knowledge_store),
-                ])
-                cleanup_result = await cleanup_engine.run([], collection_name)
-                return IngestWebsiteResult(
-                    type=event.type,
-                    purpose=event.purpose,
-                    persona_id=event.persona_id,
-                    result=IngestionResult.SUCCESS if cleanup_result.success else IngestionResult.FAILURE,
-                    error="; ".join(cleanup_result.errors) if cleanup_result.errors else "",
-                )
 
             # Run ingest pipeline in batched mode
             summary_llm = self._summarize_llm or self._llm

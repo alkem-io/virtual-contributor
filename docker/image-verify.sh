@@ -130,7 +130,8 @@ RABBITMQ_READY=0
 RABBITMQ_RESTARTS=0
 MAX_RABBITMQ_RESTARTS=3
 for _ in $(seq 1 90); do
-  if docker exec "$RABBITMQ_NAME" rabbitmq-diagnostics -q ping >/dev/null 2>&1; then
+  # The Erlang node can answer ping before the worker's AMQP listener is up.
+  if docker exec "$RABBITMQ_NAME" rabbitmq-diagnostics -q check_protocol_listener amqp >/dev/null 2>&1; then
     RABBITMQ_READY=1
     break
   fi

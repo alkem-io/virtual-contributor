@@ -1,6 +1,8 @@
 # OpenAI Assistant Plugin
 
-Wraps the OpenAI Assistants API with thread and run management for stateful conversations.
+Uses the Responses API with inline saved instructions and local history on Phoenix.
+RabbitMQ retains the Assistants API with thread and run management.
+See [Phoenix configuration and migration](../../docs/phoenix-workers.md#query-configuration).
 
 ## Overview
 
@@ -11,7 +13,7 @@ Wraps the OpenAI Assistants API with thread and run management for stateful conv
 | **Queue** | `virtual-contributor-engine-openai-assistant` |
 | **Ports** | `OpenAIAssistantAdapter` |
 
-## How It Works
+## RabbitMQ operation
 
 Manages OpenAI Assistant threads for conversation continuity. Each request creates or resumes a thread, adds the user message, triggers a run, and polls until completion.
 
@@ -30,7 +32,8 @@ The `thread_id` is returned in the response metadata, enabling subsequent reques
 
 ## Configuration
 
-No environment variables. Configuration is per-request via the event's `external_config`:
+Shared provider and transport environment settings are documented in the
+[worker guide](../../docs/phoenix-workers.md). RabbitMQ assistant configuration is per-request via the event's `external_config`:
 
 | Field | Required | Description |
 |-------|----------|-------------|

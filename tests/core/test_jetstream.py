@@ -6,13 +6,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from nats.aio.msg import Msg
 
 import main
 from core.adapters.jetstream import COMPLETION_SUBJECT, JetStreamEngine
 from core.config import BaseConfig, LLMProvider
 from core.events.input import Input
 from core.events.response import Response
-from core.provider_factory import DEFAULT_MODELS
 
 
 @pytest.mark.parametrize("field", ["invocation_id", "message_id", "room_id", "aggregate_id"])
@@ -42,6 +42,7 @@ async def test_invocation_settles_after_completion_publish(status: int) -> None:
             "aggregate_id": room,
             "payload": {"invocation_id": invocation, "message_id": source, "room_id": room},
         }).encode(),
+        metadata=Msg(_client=Mock(), reply='$JS.ACK.ALKEMIO.vc-engine-generic.1.42.100.1700000000000000000.0').metadata,
         ack_sync=AsyncMock(),
         nak=AsyncMock(),
         term=AsyncMock(),
@@ -87,17 +88,21 @@ async def test_invocation_settles_after_completion_publish(status: int) -> None:
     ("provider", "base_url", "api_key", "external_model", "expected"),
     [
         (LLMProvider.mistral, "https://mistral.test", None, "another-model",
-         (LLMProvider.mistral, "deployment-key", "https://mistral.test", "another-model")),
+         (LLMProvider.mistral, "deployment-key", "https://mistral.test", "deployment-model")),
         (LLMProvider.openai, "https://compatible.test", None, "another-model",
-         (LLMProvider.openai, "deployment-key", "https://compatible.test", "another-model")),
+         (LLMProvider.openai, "deployment-key", "https://compatible.test", "deployment-model")),
         (LLMProvider.mistral, None, "external-key", None,
-         (LLMProvider.openai, "external-key", None, DEFAULT_MODELS[LLMProvider.openai])),
+         (LLMProvider.openai, "external-key", None, "gpt-5.4-mini")),
         (LLMProvider.mistral, "https://mistral.test", "external-key", "gpt-4o-mini",
          (LLMProvider.openai, "external-key", None, "gpt-4o-mini")),
+        (LLMProvider.mistral, None, "external-key", "ft:gpt-4o-mini:Org:Workshop_V2:AbC123",
+         (LLMProvider.openai, "external-key", None, "ft:gpt-4o-mini:Org:Workshop_V2:AbC123")),
+        (LLMProvider.mistral, None, "external-key", "gpt_4o_mini", None),
+        (LLMProvider.mistral, None, "external-key", "GPT-4O", None),
         (LLMProvider.openai, "https://compatible.test", "external-key", None,
-         (LLMProvider.openai, "external-key", None, DEFAULT_MODELS[LLMProvider.openai])),
+         (LLMProvider.openai, "external-key", None, "gpt-5.4-mini")),
         (LLMProvider.openai, None, "external-key", None,
-         (LLMProvider.openai, "external-key", None, "deployment-model")),
+         (LLMProvider.openai, "external-key", None, "gpt-5.4-mini")),
     ],
 )
 async def test_external_overrides_keep_the_provider_route_consistent(
@@ -118,7 +123,11 @@ async def test_external_overrides_keep_the_provider_route_consistent(
             "engine": "generic", "userID": str(uuid4()), "message": "Question",
             "externalConfig": {"apiKey": api_key, "model": external_model},
         })
-        assert (await handle(event)).result == "A reply"
+        if expected is None:
+            with pytest.raises(ValueError, match="provider API identifier"):
+                await handle(event)
+        else:
+            assert (await handle(event)).result == "A reply"
 
     monkeypatch.setattr(JetStreamEngine, "start", deliver_invocation)
     monkeypatch.setattr(main.HealthServer, "start", AsyncMock())
@@ -126,7 +135,9 @@ async def test_external_overrides_keep_the_provider_route_consistent(
 
     await main._run(config)
 
-    assert select_provider.call_count == construct_model.call_count == 2
+    assert select_provider.call_count == construct_model.call_count == (2 if api_key and expected else 1)
+    if expected is None:
+        return
     options = construct_model.call_args.kwargs
     assert (select_provider.call_args.args[0], options["api_key"], options.get("base_url"), options["model"]) == expected
 

@@ -530,8 +530,9 @@ class TestIngestWebsitePlugin:
         event = make_ingest_website()
         mock_pages = [{"url": "https://example.com", "html": "<p>Content for ingestion test.</p>"}]
 
-        with patch("plugins.ingest_website.plugin.crawl", return_value=mock_pages):
+        with patch("plugins.ingest_website.plugin.crawl", return_value=mock_pages) as mock_crawl:
             result = await plugin.handle(event)
+        mock_crawl.assert_awaited_once_with(event.base_url, page_limit=20, require_complete=False)
         assert isinstance(result, IngestWebsiteResult)
         # delete_collection is no longer called — incremental dedup replaces it
         assert plugin._knowledge_store.deleted == []

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from core.events.base import EventBase
 
@@ -22,6 +22,9 @@ class Source(EventBase):
 
 class Response(EventBase):
     """Query result payload returned to the platform."""
+
+    # Phoenix display references stay out of the legacy serialized payload.
+    _citation_sources: list[Source] | None = PrivateAttr(default=None)
 
     result: str | None = Field(default=None, alias="result")
     human_language: str | None = Field(default=None, alias="humanLanguage")

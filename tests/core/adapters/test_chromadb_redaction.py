@@ -51,7 +51,7 @@ class _ExplodingClient:
 @pytest.fixture
 def adapter(monkeypatch) -> ChromaDBAdapter:
     monkeypatch.setattr(
-        "chromadb.HttpClient", lambda **kwargs: _ExplodingClient()
+        "core.adapters.chromadb.create_http_client", lambda *args: _ExplodingClient()
     )
     return ChromaDBAdapter(host="localhost", embeddings=_Embeddings())
 

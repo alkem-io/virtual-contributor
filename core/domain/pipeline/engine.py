@@ -16,6 +16,10 @@ from core.tracing import optional_span
 logger = logging.getLogger(__name__)
 
 
+class StoreDeadlineExceeded(Exception):
+    """A knowledge-store operation exhausted its total elapsed-time budget."""
+
+
 @runtime_checkable
 class PipelineStep(Protocol):
     @property
@@ -48,6 +52,8 @@ class PipelineContext:
     chunks_skipped: int = 0
     chunks_deleted: int = 0
     change_detection_ran: bool = False
+    collection_scan_attempted: bool = False
+    existing_store_document_ids: set[str] | None = None
     all_document_ids: set[str] = field(default_factory=set)
     raw_chunks_by_doc: dict[str, list[str]] = field(default_factory=dict)
 
@@ -141,19 +147,20 @@ class IngestEngine:
         global_chunks_stored = 0
         global_chunks_skipped = 0
         global_change_detection_ran = False
+        collection_scan_attempted = False
+        existing_store_document_ids: set[str] | None = None
 
         # Partition documents into batches
         for batch_idx in range(0, max(1, len(documents)), self._batch_size):
             batch_docs = documents[batch_idx : batch_idx + self._batch_size]
-            if not batch_docs:
-                continue
-
             batch_num = batch_idx // self._batch_size
 
             batch_ctx = PipelineContext(
                 collection_name=collection_name,
                 documents=batch_docs,
                 all_document_ids=all_document_ids,
+                collection_scan_attempted=collection_scan_attempted,
+                existing_store_document_ids=existing_store_document_ids,
             )
 
             logger.info(
@@ -161,7 +168,7 @@ class IngestEngine:
                 batch_num, len(batch_docs), collection_name,
             )
 
-            await self._run_steps(
+            completed = await self._run_steps(
                 self._batch_steps, batch_ctx, metrics_suffix=f"_batch_{batch_num}",
             )
 
@@ -173,6 +180,8 @@ class IngestEngine:
                     ).append(chunk.content)
 
             # Merge batch results into global state
+            collection_scan_attempted = batch_ctx.collection_scan_attempted
+            existing_store_document_ids = batch_ctx.existing_store_document_ids
             global_document_summaries.update(batch_ctx.document_summaries)
             global_orphan_ids |= batch_ctx.orphan_ids
             global_removed_document_ids |= batch_ctx.removed_document_ids
@@ -184,6 +193,9 @@ class IngestEngine:
             global_chunks_skipped += batch_ctx.chunks_skipped
             if batch_ctx.change_detection_ran:
                 global_change_detection_ran = True
+
+            if not completed:
+                break
 
         # Build finalize context — chunks starts empty; finalize steps
         # (e.g. BoK) append their own chunks for embedding/storing.
@@ -200,6 +212,8 @@ class IngestEngine:
             chunks_stored=global_chunks_stored,
             chunks_skipped=global_chunks_skipped,
             change_detection_ran=global_change_detection_ran,
+            collection_scan_attempted=collection_scan_attempted,
+            existing_store_document_ids=existing_store_document_ids,
             all_document_ids=all_document_ids,
             raw_chunks_by_doc=global_raw_chunks_by_doc,
         )
@@ -207,7 +221,8 @@ class IngestEngine:
         logger.info(
             "Running finalize steps for collection %s", collection_name,
         )
-        await self._run_steps(self._finalize_steps, finalize_ctx)
+        if completed:
+            await self._run_steps(self._finalize_steps, finalize_ctx)
 
         return self._build_result(finalize_ctx, len(documents))
 
@@ -221,7 +236,7 @@ class IngestEngine:
         context: PipelineContext,
         *,
         metrics_suffix: str = "",
-    ) -> None:
+    ) -> bool:
         for step in steps:
             items_before = len(context.chunks)
             errors_before = len(context.errors)
@@ -257,12 +272,17 @@ class IngestEngine:
                 continue
 
             start = time.monotonic()
+            terminal_deadline = False
 
             with optional_span(
                 f"vc.ingest.step {step.name}", kind=SpanKind.INTERNAL
             ) as span:
                 try:
                     await step.execute(context)
+                except StoreDeadlineExceeded as exc:
+                    context.errors.append(f"{step.name}: {exc}")
+                    logger.exception("Step '%s' exceeded its storage deadline", step.name)
+                    terminal_deadline = True
                 except Exception as exc:
                     context.errors.append(f"{step.name}: {exc}")
                     logger.exception("Step '%s' failed", step.name)
@@ -281,6 +301,9 @@ class IngestEngine:
                 items_out=len(context.chunks),
                 error_count=len(context.errors) - errors_before,
             )
+            if terminal_deadline:
+                return False
+        return True
 
     @staticmethod
     def _build_result(context: PipelineContext, doc_count: int) -> IngestResult:

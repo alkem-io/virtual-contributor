@@ -72,12 +72,14 @@ class GenericPlugin:
         llm: LLMPort,
         *,
         knowledge_store: KnowledgeStorePort | None = None,
+        local_history: bool = False,
         rewrite_policy: RewritePolicy | None = None,
         max_expansion_ratio: float = DEFAULT_MAX_EXPANSION_RATIO,
         max_history_turns: int = DEFAULT_MAX_HISTORY_TURNS,
         max_history_chars: int = DEFAULT_MAX_HISTORY_CHARS,
     ) -> None:
         self._llm = llm
+        self._local_history = local_history
         # Absent unless the deployment registered a vector store (container
         # auto-injects it iff `config.vector_db_host` is configured). Its
         # absence is the signal a retrieve-bearing graph payload fails
@@ -108,7 +110,7 @@ class GenericPlugin:
         question = event.message
 
         # Resolve the question against history when that is worth a call.
-        if should_rewrite(question, event.history, self._rewrite_policy):
+        if not self._local_history and should_rewrite(question, event.history, self._rewrite_policy):
             history_text = _history_as_text(recent_history(event.history, self._max_history_turns, self._max_history_chars))
             condenser_messages = [
                 {"role": "system", "content": condenser_system_prompt},
@@ -132,6 +134,8 @@ class GenericPlugin:
         if event.prompt:
             for sys_msg in event.prompt:
                 messages.append({"role": "system", "content": sys_msg})
+        if self._local_history:
+            messages.extend({"role": h.role, "content": h.content} for h in event.history)
         messages.append({"role": "human", "content": question})
 
         result = await self._llm.invoke(messages)
@@ -222,11 +226,11 @@ class GenericPlugin:
         graph = PromptGraph.from_definition(prompt_graph)
         graph.compile(llm=self._llm, retriever=retriever)
 
-        # Expert-parity initial state seeding (contracts/prompt-graph-json.md
-        # §Execution contract) — the same seed keys keep payloads portable
-        # across engines. History is bounded exactly as elsewhere in this
-        # plugin, and NOT condensed — the flow's own steps analyse it raw.
-        history = recent_history(event.history, self._max_history_turns, self._max_history_chars)
+        # Core has already admitted Phoenix history; truncating it can
+        # discard workshop facts needed by later turns.
+        history = event.history if self._local_history else recent_history(
+            event.history, self._max_history_turns, self._max_history_chars,
+        )
         messages = [
             {
                 "role": h.role.value if hasattr(h.role, "value") else str(h.role),

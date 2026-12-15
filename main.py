@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings
 
-from core.config import BaseConfig, IngestSpaceConfig, LLMProvider
+from core.config import BaseConfig, IngestSpaceConfig, IngestWebsiteConfig, LLMProvider
 from core.container import Container
 from core.domain.rerank import LexicalReranker
 from core.domain.rule_classifier import RuleQueryClassifier
@@ -290,7 +290,7 @@ def _log_config(config: BaseConfig, plugin_class: type | None = None) -> None:
 
 
 class _PluginTypeProbe(BaseSettings):
-    """Reads only PLUGIN_TYPE, with the same env/.env binding as BaseConfig.
+    """Read plugin and transport with the same env/.env binding as BaseConfig.
 
     Deliberately field-minimal: constructing a full BaseConfig to learn the
     plugin type would validate the ingest-space environment against the
@@ -303,6 +303,7 @@ class _PluginTypeProbe(BaseSettings):
     model_config = BaseConfig.model_config
 
     plugin_type: str = ""
+    messaging_transport: str = "rabbitmq"
 
 
 def _load_config() -> BaseConfig:
@@ -320,6 +321,8 @@ def _load_config() -> BaseConfig:
     plugin_type = _PluginTypeProbe().plugin_type
     if plugin_type.lower() == "ingest-space":
         return IngestSpaceConfig()
+    if plugin_type.lower() == "ingest-website":
+        return IngestWebsiteConfig()
     return BaseConfig()
 
 
@@ -383,6 +386,8 @@ def _inject_plugin_config(
         deps["chunk_size"] = config.chunk_size
     if "chunk_overlap" in sig.parameters:
         deps["chunk_overlap"] = config.chunk_overlap
+    if "process_pages_limit" in sig.parameters:
+        deps["process_pages_limit"] = getattr(config, "process_pages_limit", 20)
     if "summary_length" in sig.parameters:
         deps["summary_length"] = config.summary_length
 
@@ -550,12 +555,15 @@ def _create_adapters(
 
     # Knowledge store
     if config.vector_db_host:
-        from core.adapters.chromadb import ChromaDBAdapter
+        from core.adapters.chromadb import ChromaDBAdapter, LegacyChromaDBAdapter
 
         store_factory = (
             selectors.entry("knowledge_store").target
             if selectors is not None else ChromaDBAdapter
         )
+
+        if store_factory is ChromaDBAdapter and config.messaging_transport == "rabbitmq":
+            store_factory = LegacyChromaDBAdapter
 
         embeddings_adapter = container._bindings.get(EmbeddingsPort)
         knowledge_store: KnowledgeStorePort = store_factory(
@@ -565,6 +573,8 @@ def _create_adapters(
             embeddings=embeddings_adapter,
             distance_fn=config.vector_db_distance_fn,
         )
+        if isinstance(knowledge_store, ChromaDBAdapter):
+            container.register(ChromaDBAdapter, knowledge_store)
         if config.tracing_enabled:
             from core.tracing import tracing_is_configured
 
@@ -1103,7 +1113,7 @@ async def _run(config: BaseConfig) -> None:
     if "ingest_batch_size" in sig.parameters:
         deps["ingest_batch_size"] = config.ingest_batch_size
     # Inject GraphQL client for ingest-space plugin
-    if "graphql_client" in sig.parameters:
+    if "graphql_client" in sig.parameters and config.messaging_transport == "rabbitmq":
         from plugins.ingest_space.graphql_client import GraphQLClient
         gql_endpoint = getattr(config, "api_endpoint_private_graphql", "") or os.environ.get("API_ENDPOINT_PRIVATE_GRAPHQL", "")
         kratos_url = getattr(config, "auth_kratos_public_url", "") or os.environ.get("AUTH_ORY_KRATOS_PUBLIC_BASE_URL", "")
@@ -1119,6 +1129,10 @@ async def _run(config: BaseConfig) -> None:
             logger.info("GraphQL client configured")
         else:
             logger.warning("GraphQL client not configured — missing API_ENDPOINT_PRIVATE_GRAPHQL, AUTH_ADMIN_EMAIL, or AUTH_ADMIN_PASSWORD")
+    if "responses_api" in sig.parameters:
+        deps["responses_api"] = config.messaging_transport == "jetstream"
+    if "local_history" in sig.parameters:
+        deps["local_history"] = config.messaging_transport == "jetstream"
     plugin = plugin_class(**deps)
     if expert_composed:
         assert expert_composition is not None
@@ -1139,29 +1153,31 @@ async def _run(config: BaseConfig) -> None:
         from core.events.input import Input
         from core.provider_factory import create_llm_adapter
 
-        async def handle_invocation(event: Input):
-            external = event.external_config
-            if external and (external.api_key or external.model):
-                base_config = _resolve_plugin_llm_config(config)
-                overrides: dict[str, Any] = {}
-                if external.api_key:
-                    overrides = {
-                        "llm_provider": LLMProvider.openai,
-                        "llm_api_key": external.api_key,
-                        "llm_base_url": None,
-                    }
-                    if base_config.llm_provider != LLMProvider.openai or base_config.llm_base_url:
-                        overrides["llm_model"] = None
-                if external.model:
-                    overrides["llm_model"] = external.model
-                llm_config = base_config.model_copy(update=overrides)
+        base_llm_config = config if expert_composed else _resolve_plugin_llm_config(config)
+
+        async def handle_invocation(event):
+            external = event.external_config if isinstance(event, Input) else None
+            if external and external.api_key and "llm" in deps:
+                from core.provider_factory import phoenix_openai_model
+
+                llm_config = base_llm_config.model_copy(update={
+                    "llm_provider": LLMProvider.openai,
+                    "llm_api_key": external.api_key,
+                    "llm_base_url": None,
+                    "llm_model": phoenix_openai_model(external.model),
+                })
                 engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
                 return await engine.handle(event)
             return await plugin.handle(event)
 
         assert config.nats_url and config.core_internal_url
-        transport = JetStreamEngine(config.nats_url, config.core_internal_url, config.pipeline_timeout)
+        transport = JetStreamEngine(config.nats_url, config.core_internal_url, config.pipeline_timeout, config.plugin_type)
         await transport.start(handle_invocation)
+        from core.adapters.chromadb import ChromaDBAdapter
+
+        chroma_store = container._bindings.get(ChromaDBAdapter)
+        if chroma_store is not None and transport.index_versions is not None:
+            transport.index_versions.stores.add(chroma_store)
     else:
         transport = RabbitMQAdapter(
             host=config.rabbitmq_host,
@@ -1186,6 +1202,12 @@ async def _run(config: BaseConfig) -> None:
     health = HealthServer(port=config.health_port)
     health.add_check(config.messaging_transport, transport.is_connected)
     health.add_check("plugin", lambda: True)
+    if config.messaging_transport == "jetstream":
+        from core.adapters.chromadb import ChromaDBAdapter
+
+        chroma_store = container._bindings.get(ChromaDBAdapter)
+        if chroma_store is not None:
+            health.add_check("chroma", chroma_store.is_healthy)
     await health.start()
 
     logger.info("Engine ready — consuming")
@@ -1236,40 +1258,58 @@ async def _run(config: BaseConfig) -> None:
 def main() -> None:
     import concurrent.futures
 
-    config = _load_config()
-    setup_logging(level=config.log_level, plugin_type=config.plugin_type)
-    from core.tracing import configure_tracing
-
-    configure_tracing(config)
-    logger.info("Starting virtual-contributor engine with plugin: %s", config.plugin_type)
-    # Resolve the plugin class up front so sizing is logged only where consumed.
+    # Select the privacy boundary before full validation can log configuration.
+    probe = _PluginTypeProbe()
+    if probe.messaging_transport == "jetstream":
+        setup_logging(plugin_type=probe.plugin_type, messaging_transport="jetstream")
     try:
-        logged_plugin_class: type | None = PluginRegistry().discover(config.plugin_type)
-    except Exception:  # discovery errors surface later in _run with full context
-        logged_plugin_class = None
-    _log_config(config, logged_plugin_class)
-
-    # Expand default thread pool to prevent deadlocks when multiple
-    # concurrent pipelines use asyncio.to_thread for sync LLM calls
-    loop = asyncio.new_event_loop()
-    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=32))
-    asyncio.set_event_loop(loop)
-
+        config = _load_config()
+    except Exception:
+        if probe.messaging_transport != "jetstream":
+            raise
+        logger.error("Worker configuration failed")
+        raise SystemExit(1) from None
+    setup_logging(
+        level=config.log_level, plugin_type=config.plugin_type,
+        messaging_transport=config.messaging_transport,
+    )
+    loop = None
     try:
+        from core.tracing import configure_tracing
+
+        configure_tracing(config)
+        logger.info("Starting virtual-contributor engine with plugin: %s", config.plugin_type)
+        # Resolve the plugin class up front so sizing is logged only where consumed.
+        try:
+            logged_plugin_class: type | None = PluginRegistry().discover(config.plugin_type)
+        except Exception:  # discovery errors surface later in _run
+            logged_plugin_class = None
+        _log_config(config, logged_plugin_class)
+
+        # Expand the pool for concurrent pipelines using sync LLM calls.
+        loop = asyncio.new_event_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=32))
+        asyncio.set_event_loop(loop)
         loop.run_until_complete(_run(config))
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if config.messaging_transport != "jetstream":
+            raise
+        logger.error("Worker failed")
+        raise SystemExit(1) from None
     finally:
         # Crash-path flush: shutdown_on_exit=False removed the SDK atexit
         # hook (it unbounded process exit against a dead collector), so an
         # exception escaping _run would otherwise drop the last ~1s of
         # buffered spans — the very spans describing the crash. Same 5s
         # daemon-thread bound as the graceful path.
-        try:
-            loop.run_until_complete(_shutdown_tracing_bounded())
-        except Exception:
-            logger.warning("Crash-path tracing flush failed", exc_info=True)
-        loop.close()
+        if loop is not None:
+            try:
+                loop.run_until_complete(_shutdown_tracing_bounded())
+            except Exception:
+                logger.warning("Crash-path tracing flush failed", exc_info=True)
+            loop.close()
 
 
 if __name__ == "__main__":

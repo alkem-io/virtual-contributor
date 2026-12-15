@@ -57,6 +57,8 @@ class CrawlError(Exception):
 async def crawl(
     base_url: str,
     page_limit: int = 20,
+    *,
+    require_complete: bool = False,
 ) -> list[dict]:
     """Crawl a website recursively within domain boundaries.
 
@@ -74,6 +76,8 @@ async def crawl(
             urlparse(base_url).scheme.lower(),
             decision.host,
         )
+        if require_complete:
+            raise CrawlError("Website root was refused")
         return []
 
     visited: set[str] = set()
@@ -102,6 +106,8 @@ async def crawl(
             redirect_policy=lambda target: _is_same_domain(base_url, target),
         )
         if result.body is None:
+            if require_complete:
+                raise CrawlError("Website snapshot contains an unread page")
             if is_first_request and result.reason is RefusalCategory.TRANSPORT and result.status_code is None:
                 raise CrawlError(
                     f"Failed to reach base URL {normalized}: {result.error_type or 'transport error'}"
@@ -138,6 +144,9 @@ async def crawl(
                 queue.append(full_normalized)
 
         is_first_request = False
+
+    if require_complete and any(_normalize_url(url) not in visited for url in queue):
+        raise CrawlError("Website snapshot exceeds page limit")
 
     logger.info("Crawled %d pages from %s", len(results), base_url)
     return results

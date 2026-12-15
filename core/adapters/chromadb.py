@@ -6,16 +6,34 @@ import logging
 import json
 import re
 from contextlib import asynccontextmanager
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import chromadb
+from chromadb.config import Settings
 
+from core.adapters.chroma_http import (
+    Operation, OperationTimeout, _operation_cancelled, check_operation_cancelled,
+    create_http_client, submit_sync,
+)
+from core.adapters.index_versions import resolve_collection
 from core.ports.knowledge_store import GetResult, QueryResult
 
 logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
 BASE_DELAY = 1.0
+
+
+def _retry_delay(exc: Exception, attempt: int, max_retries: int, redact_errors: bool) -> float | None:
+    # Validation is deterministic; a truncated JSON response is retryable.
+    detail = type(exc).__name__ if redact_errors else exc
+    if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
+        logger.warning("ChromaDB rejected the call (not retrying): %s", detail)
+        raise exc
+    if attempt < max_retries - 1:
+        logger.warning("ChromaDB attempt %d failed, retrying: %s", attempt + 1, detail)
+        return BASE_DELAY * (2 ** attempt)
+    return None
 
 
 class EmbedFn(Protocol):
@@ -41,16 +59,19 @@ class ChromaDBAdapter:
                 chroma_client_auth_provider="chromadb.auth.token_authn.TokenAuthClientProvider",
                 chroma_client_auth_credentials=credentials,
             )
-        self._client = chromadb.HttpClient(
-            host=host,
-            port=port,
-            settings=settings,
-        )
+        self._client = self._create_client(host, port, settings)
         self._embeddings = embeddings
         self._distance_fn = distance_fn
         self._query_embedding_cache: contextvars.ContextVar[dict[tuple[str, ...], asyncio.Task[list[list[float]]] | list[list[float]]] | None] = contextvars.ContextVar(
             "chroma_query_embedding_cache", default=None,
         )
+
+    @staticmethod
+    def _create_client(host: str, port: int, settings: Settings):
+        return create_http_client(host, port, settings)
+
+    def is_healthy(self) -> bool:
+        return self._client.is_healthy()
 
     @asynccontextmanager
     async def query_embedding_scope(self):
@@ -119,6 +140,10 @@ class ChromaDBAdapter:
         n_results: int = 10,
         where: dict | None = None,
     ) -> QueryResult:
+        resolved = resolve_collection(self, collection)
+        if resolved is None:
+            return QueryResult(documents=[[]], metadatas=[[]], distances=[[]], ids=[[]])
+        collection = resolved
         query_embeddings = await self._embed_query(query_texts)
 
         def _query():
@@ -174,6 +199,10 @@ class ChromaDBAdapter:
         n_results: int = 10,
         where: dict | None = None,
     ) -> QueryResult:
+        resolved = resolve_collection(self, collection)
+        if resolved is None:
+            return QueryResult(documents=[[]], metadatas=[[]], distances=[[]], ids=[[]])
+        collection = resolved
         if not terms:
             # Nothing to match literally — say so without troubling the store.
             return QueryResult(documents=[[]], metadatas=[[]], distances=[[]], ids=[[]])
@@ -229,6 +258,7 @@ class ChromaDBAdapter:
         ids: list[str],
         embeddings: list[list[float]] | None = None,
     ) -> None:
+        collection = cast(str, resolve_collection(self, collection, write=True))
         if embeddings is None:
             raise ValueError(
                 "Precomputed embeddings are required when embedding_function=None"
@@ -240,6 +270,7 @@ class ChromaDBAdapter:
                 embedding_function=None,
                 metadata={"hnsw:space": self._distance_fn},
             )
+            check_operation_cancelled()
             col.upsert(
                 documents=documents,
                 metadatas=metadatas,
@@ -247,9 +278,11 @@ class ChromaDBAdapter:
                 embeddings=embeddings,
             )
 
-        await self._retry(_ingest)
+        await self._retry(_ingest, drain_on_cancel=True)
 
     async def delete_collection(self, collection: str) -> None:
+        collection = cast(str, resolve_collection(self, collection, write=True))
+
         def _delete():
             try:
                 self._client.delete_collection(collection)
@@ -260,7 +293,7 @@ class ChromaDBAdapter:
                     return
                 raise
 
-        await self._retry(_delete)
+        await self._retry(_delete, drain_on_cancel=True)
 
     async def get(
         self,
@@ -269,6 +302,11 @@ class ChromaDBAdapter:
         where: dict | None = None,
         include: list[str] | None = None,
     ) -> GetResult:
+        resolved = resolve_collection(self, collection)
+        if resolved is None:
+            return GetResult(ids=[], documents=[], metadatas=[])
+        collection = resolved
+
         def _get():
             col = self._client.get_or_create_collection(
                 collection,
@@ -298,6 +336,8 @@ class ChromaDBAdapter:
         ids: list[str] | None = None,
         where: dict | None = None,
     ) -> None:
+        collection = cast(str, resolve_collection(self, collection, write=True))
+
         def _delete_items():
             try:
                 col = self._client.get_or_create_collection(
@@ -310,6 +350,7 @@ class ChromaDBAdapter:
                     kwargs["ids"] = ids
                 if where is not None:
                     kwargs["where"] = where
+                check_operation_cancelled()
                 col.delete(**kwargs)
             except Exception as exc:
                 msg = str(exc).lower()
@@ -317,60 +358,80 @@ class ChromaDBAdapter:
                     return
                 raise
 
-        await self._retry(_delete_items)
+        await self._retry(_delete_items, drain_on_cancel=True)
 
     @staticmethod
     async def _retry(
         fn, max_retries: int = MAX_RETRIES, *, redact_errors: bool = False,
+        drain_on_cancel: bool = False,
     ) -> Any:
         """Retry ``fn`` with exponential backoff.
+
+        Mutations set ``drain_on_cancel`` to keep refreshes serialized until
+        the synchronous write settles or its hard deadline expires. Reads
+        allow cancellation immediately. The budget includes retries and backoff.
 
         ``redact_errors`` logs only the exception's type, for operations whose
         arguments are derived from a member's query. The exception itself is
         still raised unchanged — the caller decides what to do with it; only
         what this adapter *writes to the log* is narrowed.
         """
+        cancelled = Operation()
+
+        def invoke():
+            token = _operation_cancelled.set(cancelled)
+            try:
+                check_operation_cancelled()
+                result = fn()
+                check_operation_cancelled()
+                return result
+            finally:
+                _operation_cancelled.reset(token)
+
+        def consume_result(task: asyncio.Future) -> None:
+            if not task.cancelled():
+                task.exception()
+
         last_exc: Exception | None = None
         for attempt in range(max_retries):
             try:
-                return await asyncio.to_thread(fn)
-            except ValueError as exc:
-                # Client-side validation errors (e.g. a malformed `where`
-                # filter) are deterministic — retrying burns backoff sleeps
-                # for the same rejection. Surface them immediately. But
-                # JSONDecodeError (a ValueError subclass) means a transient
-                # truncated/non-JSON body on an otherwise-successful response
-                # (the client's orjson.loads response-parse step — e.g. a
-                # connection cut mid-body) — that one stays retryable.
-                # NOTE: proxy 502s raise a bare Exception in the chromadb
-                # client and are retried by the generic branch below.
-                if not isinstance(exc, json.JSONDecodeError):
-                    # Fail fast, but not silently: the operator still needs to
-                    # see that the store rejected the call. #114's redaction
-                    # applies here too — a lexical predicate embeds the
-                    # member's search terms, and Chroma echoes it back in the
-                    # ValueError, so the redacted variant logs only the type.
-                    detail = type(exc).__name__ if redact_errors else exc
-                    logger.warning(
-                        "ChromaDB rejected the call (not retrying): %s", detail,
-                    )
+                cancelled.remaining()
+                operation = asyncio.wrap_future(submit_sync(invoke))
+                operation.add_done_callback(consume_result)
+                try:
+                    done, _ = await asyncio.wait({operation}, timeout=cancelled.remaining())
+                    if not done:
+                        cancelled.interrupt()
+                        raise OperationTimeout("Chroma operation deadline exceeded")
+                    cancelled.remaining()
+                    return operation.result()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    if not drain_on_cancel:
+                        cancelled.interrupt()
+                        raise
+                    # Preserve ownership of an admitted mutation through repeated
+                    # cancellation, but never beyond its original hard deadline.
+                    while not operation.done():
+                        try:
+                            done, _ = await asyncio.wait({operation}, timeout=cancelled.remaining())
+                            if not done:
+                                cancelled.interrupt()
+                                break
+                        except asyncio.CancelledError:
+                            continue
+                        except OperationTimeout:
+                            break
                     raise
-                last_exc = exc
-                if attempt < max_retries - 1:
-                    delay = BASE_DELAY * (2 ** attempt)
-                    detail = type(exc).__name__ if redact_errors else exc
-                    logger.warning("ChromaDB attempt %d failed, retrying: %s", attempt + 1, detail)
-                    await asyncio.sleep(delay)
+            except OperationTimeout:
+                raise
             except Exception as exc:
                 last_exc = exc
-                if attempt < max_retries - 1:
-                    delay = BASE_DELAY * (2 ** attempt)
-                    detail = type(exc).__name__ if redact_errors else exc
-                    logger.warning(
-                        "ChromaDB attempt %d failed, retrying: %s",
-                        attempt + 1, detail,
-                    )
-                    await asyncio.sleep(delay)
+                delay = _retry_delay(exc, attempt, max_retries, redact_errors)
+                if delay is not None:
+                    remaining = cancelled.remaining()
+                    await asyncio.sleep(min(delay, remaining))
+                    cancelled.remaining()
         if last_exc is not None:
             raise last_exc
         raise RuntimeError("Retry called with max_retries=0")
@@ -385,3 +446,29 @@ class ChromaDBAdapter:
             combined.distances.extend(r.distances)
             combined.ids.extend(r.ids)
         return combined
+
+
+class LegacyChromaDBAdapter(ChromaDBAdapter):
+    """Built-in RabbitMQ store with the original synchronous client behavior."""
+
+    @staticmethod
+    def _create_client(host: str, port: int, settings: Settings):
+        return chromadb.HttpClient(host=host, port=port, settings=settings)
+
+    @staticmethod
+    async def _retry(
+        fn, max_retries: int = MAX_RETRIES, *, redact_errors: bool = False,
+        drain_on_cancel: bool = False,
+    ) -> Any:
+        last_exc: Exception | None = None
+        for attempt in range(max_retries):
+            try:
+                return await asyncio.to_thread(fn)
+            except Exception as exc:
+                last_exc = exc
+                delay = _retry_delay(exc, attempt, max_retries, redact_errors)
+                if delay is not None:
+                    await asyncio.sleep(delay)
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Retry called with max_retries=0")

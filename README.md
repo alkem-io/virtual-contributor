@@ -230,7 +230,7 @@ cp .env.example .env
 PLUGIN_TYPE=generic poetry run python main.py
 ```
 
-The process loads config from environment variables, discovers the plugin specified by `PLUGIN_TYPE`, wires adapter dependencies via the IoC container, and starts consuming from the configured RabbitMQ queue.
+The process loads config from environment variables, discovers the plugin specified by `PLUGIN_TYPE`, wires adapter dependencies via the IoC container, and starts consuming from the selected transport.
 
 ### Run all plugins with Docker Compose
 
@@ -253,12 +253,12 @@ curl http://localhost:8080/readyz    # Readiness probe (RabbitMQ + plugin status
 
 ## Configuration
 
-Generic virtual contributors can use Phoenix's JetStream transport. Set
-`PLUGIN_TYPE=generic`, `MESSAGING_TRANSPORT=jetstream`, `NATS_URL`, and
-`CORE_INTERNAL_URL` (the private, plain HTTP/2 Core listener). The engine reads
-the input for each invocation from that listener and publishes its completion
-on `alkemio.ai.engine.completion`. Broker commands contain invocation and
-message references. RabbitMQ remains the default transport.
+Phoenix deployments can opt all seven workers into JetStream with
+`MESSAGING_TRANSPORT=jetstream`, `NATS_URL` and `CORE_INTERNAL_URL`. Each worker
+uses its own subject and durable consumer; generic retains `vc-engine-generic`.
+See [Phoenix workers](docs/phoenix-workers.md) for exact environment settings,
+query and ingestion contracts, Responses migration, workshop graph configuration
+and rollout prerequisites. RabbitMQ remains the default transport.
 
 All configuration is via environment variables (or `.env` file). See `.env.example` for a complete reference.
 
@@ -266,7 +266,7 @@ All configuration is via environment variables (or `.env` file). See `.env.examp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PLUGIN_TYPE` | `generic` | Plugin to run (`expert`, `generic`, `guidance`, `openai-assistant`, `ingest-website`, `ingest-space`) |
+| `PLUGIN_TYPE` | `generic` | Plugin to run (`expert`, `generic`, `guidance`, `openai-assistant`, `libra-flow`, `ingest-website`, `ingest-space`) |
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `HEALTH_PORT` | `8080` | Health server port |
 
@@ -517,7 +517,7 @@ Multi-collection RAG that queries three Alkemio knowledge bases in parallel (`al
 
 ### OpenAI Assistant (`PLUGIN_TYPE=openai-assistant`)
 
-Wraps the OpenAI Assistants API with thread and run management. Requires per-request `external_config` with `api_key` and `assistant_id`. Creates or resumes threads (via `thread_id` in `external_metadata`), adds messages, polls runs to completion, and returns the answer with thread ID for conversation continuity.
+On Phoenix, uses the Responses API with saved instructions and local history; see [configuration and migration](docs/phoenix-workers.md#query-configuration). On RabbitMQ, wraps the OpenAI Assistants API with thread and run management. Requires per-request `external_config` with `api_key` and `assistant_id`. Creates or resumes threads (via `thread_id` in `external_metadata`), adds messages, polls runs to completion, and returns the answer with thread ID for conversation continuity.
 
 ### Ingest Website (`PLUGIN_TYPE=ingest-website`)
 

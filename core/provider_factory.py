@@ -18,6 +18,14 @@ DEFAULT_MODELS: dict[LLMProvider, str] = {
 }
 
 
+def phoenix_openai_model(model: str | None) -> str:
+    """Resolve Phoenix's provider default and reject legacy enum labels."""
+    model = model or "gpt-5.4-mini"
+    if not model.startswith("ft:") and ("_" in model or model != model.lower()):
+        raise ValueError("OpenAI model must be a provider API identifier")
+    return model
+
+
 def _get_model_class(provider: LLMProvider) -> type:
     """Resolve the LangChain model class for a provider (lazy import)."""
     if provider == LLMProvider.mistral:

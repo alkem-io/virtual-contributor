@@ -69,7 +69,7 @@ class TestMessagingTransport:
     @pytest.mark.parametrize(
         ("plugin", "url", "core_url", "setting"),
         [
-            ("expert", "nats://nats:4222", "http://core:8081", "PLUGIN_TYPE"),
+            ("unknown", "nats://nats:4222", "http://core:8081", "PLUGIN_TYPE"),
             ("generic", "", "http://core:8081", "NATS_URL"),
             ("generic", "nats://nats:4222", "", "CORE_INTERNAL_URL"),
         ],
@@ -416,3 +416,11 @@ def test_rewrite_utf8_cap_cannot_exceed_embedding_input_cap() -> None:
 def test_embedding_limit_defaults_are_bounded() -> None:
     config = BaseConfig(llm_base_url="http://local")
     assert 1 <= config.embeddings_max_attempts <= 5 and config.embeddings_attempt_timeout_seconds <= config.embeddings_total_deadline_seconds <= config.pipeline_timeout
+
+
+def test_website_page_limit_rejects_zero_from_environment(monkeypatch) -> None:
+    from core.config import IngestWebsiteConfig
+
+    monkeypatch.setenv('PROCESS_PAGES_LIMIT', '0')
+    with pytest.raises(ValueError, match='process_pages_limit'):
+        IngestWebsiteConfig(llm_base_url='http://local')

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 import logging
 from typing import Any
@@ -64,6 +65,7 @@ class GuidancePlugin:
         llm: LLMPort,
         knowledge_store: KnowledgeStorePort,
         *,
+        local_history: bool = False,
         n_results: int = 5,
         score_threshold: float = 0.3,
         max_context_chars: int = 20000,
@@ -82,6 +84,7 @@ class GuidancePlugin:
         max_history_chars: int = DEFAULT_MAX_HISTORY_CHARS,
     ) -> None:
         self._llm = llm
+        self._local_history = local_history
         self._knowledge_store = knowledge_store
         self._n_results = n_results
         self._score_threshold = score_threshold
@@ -239,9 +242,10 @@ class GuidancePlugin:
 
             from plugins.guidance.prompts import condense_prompt
 
-            history_text = "\n".join(
-                f"{h.role}: {h.content}" for h in recent_history(event.history, self._max_history_turns, self._max_history_chars)
+            history = event.history if self._local_history else recent_history(
+                event.history, self._max_history_turns, self._max_history_chars,
             )
+            history_text = "\n".join(f"{h.role}: {h.content}" for h in history)
             with optional_span("vc.stage query_processing") as span:
                 if span is not None:
                     span.set_attribute("vc.history_turns", len(event.history))
@@ -326,9 +330,12 @@ class GuidancePlugin:
 
         ranked: list[tuple[int, str, Source, dict]] = []
         if profile.retrieve:
-            query_results = await asyncio.gather(
-                *[_query_collection(c) for c in DEFAULT_COLLECTIONS]
-            )
+            scope = getattr(self._knowledge_store, "query_embedding_scope", None)
+            embedding_scope: Any = scope() if callable(scope) else nullcontext()
+            async with embedding_scope:
+                query_results = await asyncio.gather(
+                    *[_query_collection(c) for c in DEFAULT_COLLECTIONS]
+                )
             for entries in query_results:
                 ranked.extend(entries)
         # Otherwise: small talk. All three collection queries are skipped

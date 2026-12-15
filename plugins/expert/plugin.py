@@ -188,6 +188,7 @@ class ExpertPlugin:
         llm: LLMPort,
         knowledge_store: KnowledgeStorePort,
         *,
+        local_history: bool = False,
         n_results: int = 5,
         score_threshold: float = 0.3,
         max_context_chars: int = 20000,
@@ -213,6 +214,7 @@ class ExpertPlugin:
         rewrite_max_utf8_bytes: int = 4096,
     ) -> None:
         self._llm = llm
+        self._local_history = local_history
         self._knowledge_store = knowledge_store
         self._n_results = n_results
         self._score_threshold = score_threshold
@@ -662,26 +664,14 @@ class ExpertPlugin:
             # closure, not the state, carries what was actually retrieved.
             retrieved["context"] = knowledge
             retrieved["outcome"] = outcome
-            # The expert state schema expects ``combined_knowledge_docs``
-            # — that's what the answer_question node reads via its
-            # ``{combined_knowledge_docs}`` prompt variable.  ``sources``
-            # is not in the schema and would be dropped on state merge,
-            # so the Response ends up with an empty sources list and the
-            # server won't append the "- [title](uri)" block.
             return {"combined_knowledge_docs": knowledge}
 
         graph.compile(llm=self._llm, special_nodes={"retrieve": retrieve_node})
 
-        # Build messages list and conversation text from event history +
-        # the current user message.  The graph's `check_input` node expects
-        # a formatted `conversation` string of ``role:\ncontent`` turns.
-        # Bounded for the same reason the rewrite prompt is: the member
-        # supplies the history, and every turn here is embedded in
-        # `conversation` and `messages`, both of which go straight to the
-        # graph's LLM nodes. Measured unbounded: 5 000 turns built a 2.5 MB
-        # conversation string — larger than the rewrite prompt this feature
-        # already bounded, so bounding only that one was incoherent.
-        history = recent_history(event.history, self._max_history_turns, self._max_history_chars)
+        # Core already admitted Phoenix history; keep legacy bounds on RabbitMQ.
+        history = event.history if self._local_history else recent_history(
+            event.history, self._max_history_turns, self._max_history_chars,
+        )
         messages = [
             {
                 "role": h.role.value if hasattr(h.role, "value") else str(h.role),
@@ -732,7 +722,7 @@ class ExpertPlugin:
             else []
         )
 
-        return Response(
+        response = Response(
             result=answer,
             sources=sources,
             human_language=event.language,
@@ -740,6 +730,11 @@ class ExpertPlugin:
             knowledge_language=final_state.get("knowledge_language"),
             original_result=final_state.get("original_result"),
         )
+        response._citation_sources = (
+            self._build_sources(outcome.result, by_document=True)
+            if isinstance(outcome, RetrievalOutcome) else []
+        )
+        return response
 
     async def _resolve_question(self, event: Input) -> str:
         """Resolve a follow-up against its history before retrieval.
@@ -762,9 +757,10 @@ class ExpertPlugin:
             return event.message
         from plugins.guidance.prompts import condense_prompt
 
-        history_text = "\n".join(
-            f"{h.role}: {h.content}" for h in recent_history(event.history, self._max_history_turns, self._max_history_chars)
+        history = event.history if self._local_history else recent_history(
+            event.history, self._max_history_turns, self._max_history_chars,
         )
+        history_text = "\n".join(f"{h.role}: {h.content}" for h in history)
         candidate = await rewrite_query(
             self._llm,
             [{
@@ -820,11 +816,13 @@ class ExpertPlugin:
         self._validate_faithfulness(answer=answer, context=knowledge)
         sources = self._build_sources(result)
 
-        return Response(
+        response = Response(
             result=answer,
             sources=sources,
             human_language=event.language,
         )
+        response._citation_sources = self._build_sources(result, by_document=True)
+        return response
 
     @staticmethod
     def _extract_sources(state: dict) -> list[Source]:
@@ -835,25 +833,27 @@ class ExpertPlugin:
         return ExpertPlugin._build_sources(query_result)
 
     @staticmethod
-    def _build_sources(query_result) -> list[Source]:
-        """Build Source list from a QueryResult, deduplicated by source URL."""
+    def _build_sources(query_result, *, by_document: bool = False) -> list[Source]:
+        """Build legacy URL sources or document-based Phoenix references."""
         if not query_result.metadatas:
             return []
-        seen: dict[str, Source] = {}
+        seen: dict[object, Source] = {}
         for i, meta in enumerate(query_result.metadatas[0]):
             distance = query_result.distances[0][i] if query_result.distances else None
             source_key = meta.get("source", "")
-            if source_key in seen:
+            document_id = meta.get("documentId", meta.get("document_id"))
+            key = ("document", document_id) if by_document and document_id else ("source", source_key)
+            if key in seen:
                 continue
             src = Source(
                 chunk_index=meta.get("chunkIndex", meta.get("chunk_index", i)),
                 embedding_type=meta.get("embeddingType", meta.get("embedding_type")),
-                document_id=meta.get("documentId", meta.get("document_id")),
+                document_id=document_id,
                 source=source_key,
                 title=meta.get("title"),
                 type=meta.get("type"),
                 score=1.0 - distance if distance is not None else None,
                 uri=meta.get("uri") or source_key,
             )
-            seen[source_key] = src
+            seen[key] = src
         return list(seen.values())

@@ -204,6 +204,7 @@ async def test_complete_startup_logging_omits_configured_endpoint_sentinels(capl
 
     monkeypatch.setattr("core.provider_factory.create_llm_adapter", lambda _config, **_kwargs: object())
     monkeypatch.setattr("core.adapters.chromadb.ChromaDBAdapter", Store)
+    monkeypatch.setattr("core.adapters.chromadb.LegacyChromaDBAdapter", Store)
     monkeypatch.setattr("core.adapters.openai_compatible_embeddings.OpenAICompatibleEmbeddingsAdapter", Embeddings)
     monkeypatch.setattr(main.PluginRegistry, "discover", lambda *_args: Plugin)
     monkeypatch.setattr("core.adapters.rabbitmq.aio_pika.connect_robust", connect_robust)

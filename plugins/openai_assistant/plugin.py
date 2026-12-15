@@ -1,4 +1,4 @@
-"""OpenAIAssistantPlugin — thread-based interactions via Assistants API."""
+"""OpenAI Responses on Phoenix and Assistants on legacy RabbitMQ."""
 
 from __future__ import annotations
 
@@ -13,17 +13,14 @@ logger = logging.getLogger(__name__)
 
 
 class OpenAIAssistantPlugin:
-    """OpenAI Assistant plugin using threads/runs/files.
-
-    Creates or resumes conversation threads with the OpenAI Assistants API.
-    Per-request client creation via external_config.api_key.
-    """
+    """Use local Responses history or the existing remote-thread transport."""
 
     name = "openai-assistant"
     event_type = Input
 
-    def __init__(self, openai_assistant: OpenAIAssistantAdapter) -> None:
+    def __init__(self, openai_assistant: OpenAIAssistantAdapter, *, responses_api: bool = False) -> None:
         self._assistant = openai_assistant
+        self._responses_api = responses_api
 
     async def startup(self) -> None:
         logger.info("OpenAIAssistantPlugin started")
@@ -32,6 +29,8 @@ class OpenAIAssistantPlugin:
         logger.info("OpenAIAssistantPlugin stopped")
 
     async def handle(self, event: Input, **ports) -> Response:
+        if self._responses_api:
+            return Response(result=await self._assistant.respond(event))
         if not event.external_config or not event.external_config.api_key:
             return Response(result="Error: Missing API key in externalConfig")
         if not event.external_config.assistant_id:

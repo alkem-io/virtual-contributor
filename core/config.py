@@ -94,8 +94,11 @@ class BaseConfig(BaseSettings):
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
         if self.messaging_transport == "jetstream":
-            if self.plugin_type.lower() != "generic":
-                raise ValueError("MESSAGING_TRANSPORT=jetstream requires PLUGIN_TYPE=generic")
+            if self.plugin_type.lower() not in {
+                "generic", "expert", "guidance", "openai-assistant", "libra-flow",
+                "ingest-space", "ingest-website",
+            }:
+                raise ValueError("Unsupported PLUGIN_TYPE for MESSAGING_TRANSPORT=jetstream")
             if not self.nats_url or not self.nats_url.strip():
                 raise ValueError("NATS_URL is required when MESSAGING_TRANSPORT=jetstream")
             if not self.core_internal_url or not self.core_internal_url.strip():
@@ -659,7 +662,7 @@ class IngestSpaceConfig(BaseConfig):
 class IngestWebsiteConfig(BaseConfig):
     """Configuration for the ingest-website plugin."""
 
-    process_pages_limit: int = 20
+    process_pages_limit: int = Field(default=20, ge=1)
 
 
 class OpenAIAssistantConfig(BaseConfig):

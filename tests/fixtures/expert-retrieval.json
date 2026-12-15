@@ -1,0 +1,23 @@
+{
+  "state": {
+    "type": "object",
+    "properties": {
+      "current_question": {"type": "string"},
+      "combined_knowledge_docs": {"type": "string"},
+      "result": {"type": "string"}
+    }
+  },
+  "nodes": [
+    {"name": "retrieve", "input_variables": [], "prompt": ""},
+    {
+      "name": "answer",
+      "input_variables": ["combined_knowledge_docs"],
+      "prompt": "Answer using this context:\n{combined_knowledge_docs}"
+    }
+  ],
+  "edges": [
+    {"from": "START", "to": "retrieve"},
+    {"from": "retrieve", "to": "answer"},
+    {"from": "answer", "to": "END"}
+  ]
+}
