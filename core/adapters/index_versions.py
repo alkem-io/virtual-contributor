@@ -268,6 +268,8 @@ class IndexVersions:
                     state, revision = await self._load(key)
                     names.update(generation_names(members, state.active))
                     if state.active is None:
+                        if knowledge_revision is not None:
+                            raise ValueError('knowledge revision without published generation')
                         break
                     if state.knowledge_revision != knowledge_revision:
                         raise ValueError('knowledge revision mismatch')
@@ -340,7 +342,7 @@ class IndexVersions:
                         continue
                     if retained:
                         break
-                    await store._retry(lambda: store._client.delete_collection(name), drain_on_cancel=True)
+                    await store._delete_physical_collection(name)
                     deleted += 1
                     break
             # Successful deletes shift subsequent entries into this page's range.

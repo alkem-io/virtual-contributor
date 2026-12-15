@@ -765,3 +765,29 @@ async def test_legacy_refresh_reuses_embeddings_updates_and_removes(monkeypatch,
     assert (await plugin.handle(event)).result == 'success'
     assert not rows[collection]
     assert rows['other-knowledge']
+
+
+@pytest.mark.parametrize('kind', ['space', 'website'])
+@pytest.mark.parametrize('publication_fault', [False, True])
+async def test_distinct_obsolete_admitted_refresh_completes_before_ack(kind, publication_fault):
+    from core.adapters.index_versions import GUIDANCE_GROUP
+    message = ingestion_command(kind)
+    worker = worker_for(kind, message)
+    worker.index_versions = IndexVersions(MemoryKV())
+    data = snapshot(kind)
+    logical = GUIDANCE_GROUP if kind == 'website' else f'{data["bodyOfKnowledgeId"]}-knowledge'
+    await worker.index_versions.claim(logical, (2, 1), 30)
+    publish = worker.connection.jetstream.return_value.publish
+    if publication_fault:
+        publish.side_effect = NATSError
+    handle = AsyncMock()
+    await deliver(worker, message, data, handle)
+    handle.assert_not_awaited()
+    publish.assert_awaited_once()
+    completion = json.loads(publish.call_args.args[1])
+    assert completion == {'v': 1, **json.loads(message.data)['payload'], 'failed': True}
+    if publication_fault:
+        message.ack_sync.assert_not_awaited()
+        message.nak.assert_awaited_once_with(delay=2)
+    else:
+        message.ack_sync.assert_awaited_once()

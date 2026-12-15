@@ -39,7 +39,11 @@ def _deadline_after_entry(monkeypatch, entered, *, timeout=0):
 async def test_incomplete_dribbling_body_has_absolute_deadline_and_recovers(monkeypatch, cancel):
     monkeypatch.setattr(chroma_http, '_HTTP_TIMEOUT', httpx.Timeout(.5))
     listener = socket.socket()
-    listener.bind(('127.0.0.1', 0))
+    try:
+        listener.bind(('127.0.0.1', 0))
+    except PermissionError:
+        listener.close()
+        pytest.skip('sandbox forbids listening sockets; run this test on the host')
     listener.listen()
     listener.settimeout(_HANG_WATCHDOG)
     entered, stop, disconnected = threading.Event(), threading.Event(), threading.Event()
@@ -486,3 +490,13 @@ async def test_deadlines_reuse_one_loop_and_release_all_admitted_requests(monkey
     assert len(finished) == 5
     assert not transport._thread.is_alive()
     assert transport._loop.is_closed()
+
+
+async def test_progressing_peer_skips_and_closes_when_loopback_is_denied(monkeypatch):
+    listener = Mock()
+    listener.bind.side_effect = PermissionError('loopback forbidden')
+    with monkeypatch.context() as scoped:
+        scoped.setattr(socket, 'socket', Mock(return_value=listener))
+        with pytest.raises(pytest.skip.Exception):
+            await test_incomplete_dribbling_body_has_absolute_deadline_and_recovers(scoped, False)
+    listener.close.assert_called_once()

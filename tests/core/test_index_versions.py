@@ -923,3 +923,59 @@ async def test_cleanup_uses_pinned_chroma_collection_page_api(monkeypatch):
     finally:
         session.close()
         system.stop()
+
+
+async def test_cleanup_lost_delete_ack_is_idempotent_and_continues_page(monkeypatch):
+    from chromadb.errors import NotFoundError
+    monkeypatch.setattr('core.adapters.chromadb.BASE_DELAY', 0)
+    versions = IndexVersions(MemoryKV())
+    adapter, rows = chroma()
+    first = await write(versions, adapter, 'source', (1, 1), 'first')
+    second = await write(versions, adapter, 'source', (2, 1), 'second')
+    current = await write(versions, adapter, 'source', (3, 1), 'current')
+    lost_ack = True
+
+    def delete(name):
+        nonlocal lost_ack
+        if name not in rows:
+            raise NotFoundError(f'Collection [{name}] does not exist')
+        del rows[name]
+        if lost_ack:
+            lost_ack = False
+            raise TimeoutError('response lost after accepted delete')
+
+    adapter._client.delete_collection.side_effect = delete
+    await versions.cleanup(adapter)
+    assert first.generation not in rows
+    assert second.generation not in rows
+    assert list(rows) == [current.generation]
+    assert adapter._client.delete_collection.call_count == 3
+
+
+@pytest.mark.parametrize('state', ['uninitialized', 'retired'])
+async def test_linked_digest_without_publication_fails_before_handler(state):
+    from uuid import uuid4
+    from core.adapters.jetstream import JetStreamEngine
+    from tests.core.test_jetstream_ownership import admitted, command
+    import httpx
+
+    versions = IndexVersions(MemoryKV())
+    logical_id = str(uuid4())
+    logical = f'{logical_id}-knowledge'
+    if state == 'retired':
+        claim = await versions.claim(logical, (1, 1), 30)
+        await versions.activate(claim, 'a' * 64)
+        await versions.retire(logical, claim.generation, 1)
+    worker = JetStreamEngine('nats://test', 'http://core.test', 5, 'expert')
+    worker.index_versions = versions
+    worker.connection = Mock()
+    publish = worker.connection.jetstream.return_value.publish = AsyncMock()
+    message = command('expert')
+    from core.events.response import Response
+    handle = AsyncMock(return_value=Response(result='Answer'))
+    data = {**admitted('expert'), 'bodyOfKnowledgeID': logical_id, 'knowledgeRevision': 'a' * 64}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=data))) as client:
+        await worker.deliver(client, message, handle)
+    handle.assert_not_awaited()
+    assert json.loads(publish.call_args.args[1])['failed'] is True
+    message.ack_sync.assert_awaited_once()

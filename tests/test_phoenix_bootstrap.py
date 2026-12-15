@@ -172,7 +172,8 @@ def test_store_wiring_preserves_factory_and_embedding_api_with_tracing(monkeypat
         assert raw._embeddings is embeddings
 
 
-async def test_production_entrypoint_uses_versioned_storage_with_real_start(monkeypatch):
+@pytest.mark.parametrize('delayed_cleanup', [False, True])
+async def test_production_entrypoint_uses_versioned_storage_with_real_start(monkeypatch, delayed_cleanup):
     import httpx
     from nats.aio.msg import Msg
     from core.adapters.chromadb import ChromaDBAdapter
@@ -180,8 +181,18 @@ async def test_production_entrypoint_uses_versioned_storage_with_real_start(monk
     from tests.core.test_index_versions import MemoryKV, chroma
     from tests.core.test_ingestion_workers import ingestion_command
 
+    import threading
     kv = MemoryKV()
     store, rows = chroma()
+    release_cleanup = threading.Event()
+    list_collections = store._client.list_collections.side_effect
+
+    def delayed_list(**kwargs):
+        if delayed_cleanup:
+            assert release_cleanup.wait(2)
+        return list_collections(**kwargs)
+
+    store._client.list_collections.side_effect = delayed_list
     versions = IndexVersions(kv)
     abandoned = await versions.claim(GUIDANCE_GROUP, (1, 1), 30)
     rows[abandoned.generation + '-0'] = {}
@@ -229,9 +240,13 @@ async def test_production_entrypoint_uses_versioned_storage_with_real_start(monk
     try:
         await asyncio.wait_for(acked.wait(), 3)
         assert stops
+        release_cleanup.set()
+        from tests.core.test_jetstream_ownership import until
+        await until(lambda: abandoned.generation + '-0' not in rows)
         stops[-1]()
         await asyncio.wait_for(runner, 3)
     finally:
+        release_cleanup.set()
         if not runner.done():
             runner.cancel()
         await asyncio.gather(runner, return_exceptions=True)
@@ -332,3 +347,88 @@ async def test_own_key_requests_freeze_startup_settings_and_isolate_concurrent_s
                         llm_api_key='platform-fixture-key')
     await main._run(config)
     assert config.llm_api_key == 'platform-fixture-key'
+
+
+@pytest.mark.parametrize('failure_at', ['none', 'plugin', 'transport', 'health'])
+async def test_phoenix_closes_owned_chroma_after_plugin_and_intake(monkeypatch, failure_at):
+    from core.adapters.chromadb import ChromaDBAdapter
+    from core.config import BaseConfig
+    from plugins.generic.plugin import GenericPlugin
+
+    order = []
+    store = ChromaDBAdapter.__new__(ChromaDBAdapter)
+    store._client = Mock(close=Mock(side_effect=lambda: order.append('chroma')))
+
+    def wire(_config, container, *_args):
+        container.register(LLMPort, MockLLMPort())
+        container.register(ChromaDBAdapter, store)
+
+    async def stage(name):
+        if failure_at == name:
+            raise RuntimeError('startup failed')
+
+    monkeypatch.setattr(main, '_create_adapters', wire)
+    monkeypatch.setattr(GenericPlugin, 'startup', lambda _self: stage('plugin'))
+    monkeypatch.setattr(GenericPlugin, 'shutdown', AsyncMock(side_effect=lambda: order.append('plugin')))
+    monkeypatch.setattr(JetStreamEngine, 'start', lambda *_args: stage('transport'))
+    monkeypatch.setattr(JetStreamEngine, 'close', AsyncMock(side_effect=lambda: order.append('transport')))
+    monkeypatch.setattr(main.HealthServer, 'start', lambda *_args: stage('health'))
+    monkeypatch.setattr(asyncio.get_running_loop(), 'add_signal_handler', lambda _signum, stop: stop())
+    config = BaseConfig(plugin_type='generic', messaging_transport='jetstream', llm_api_key='test',
+                        nats_url='nats://test', core_internal_url='http://core.test')
+    if failure_at == 'none':
+        await main._run(config)
+    else:
+        with pytest.raises(RuntimeError, match='startup failed'):
+            await main._run(config)
+    assert order[-1] == 'chroma'
+    assert 'plugin' in order
+    if failure_at != 'plugin':
+        assert order.index('transport') < order.index('plugin')
+    store._client.close.assert_called_once()
+
+
+async def test_phoenix_constructor_yields_loop_and_closes_after_cancelled_startup(monkeypatch):
+    import threading
+    import time
+    from core.adapters.chromadb import ChromaDBAdapter
+    from core.config import BaseConfig
+    from tests.core.test_jetstream_ownership import until
+
+    entered, release = threading.Event(), threading.Event()
+    client = Mock()
+    constructor_threads = []
+
+    def construct(*_args):
+        constructor_threads.append(threading.get_ident())
+        entered.set()
+        assert release.wait(1), 'constructor was never released'
+        return client
+
+    def wire(_config, container, *_args):
+        store = ChromaDBAdapter('chroma.test')
+        container.register(ChromaDBAdapter, store)
+        container.register(LLMPort, MockLLMPort())
+
+    monkeypatch.setattr(ChromaDBAdapter, '_create_client', construct)
+    monkeypatch.setattr(main, '_create_adapters', wire)
+    config = BaseConfig(plugin_type='generic', messaging_transport='jetstream', llm_api_key='test',
+                        nats_url='nats://test', core_internal_url='http://core.test')
+    started = time.monotonic()
+    runner = asyncio.create_task(main._run(config))
+    try:
+        assert await asyncio.to_thread(entered.wait, .5)
+        assert time.monotonic() - started < .5
+        assert len(constructor_threads) == 1
+        assert constructor_threads[0] != threading.get_ident()
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner, .2)
+        assert not release.is_set()
+    finally:
+        release.set()
+        if not runner.done():
+            runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    await until(lambda: client.close.called)
+    client.close.assert_called_once()

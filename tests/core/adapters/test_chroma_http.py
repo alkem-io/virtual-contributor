@@ -503,3 +503,19 @@ async def test_readiness_follows_submission_order_after_concurrent_requests(
             session._transport._loop.call_soon_threadsafe(event.set)
         await asyncio.gather(*tasks, return_exceptions=True)
         session.close()
+
+
+@pytest.mark.parametrize(('method', 'path', 'status', 'healthy'), [
+    ('DELETE', '/api/v2/tenants/default_tenant/databases/default_database/collections/missing', 404, True),
+    ('GET', '/api/v2/tenants/default_tenant/databases/default_database/collections/missing', 404, False),
+    ('DELETE', '/api/v2/tenants/default_tenant/databases/default_database/collections/missing', 503, False),
+])
+async def test_expected_absent_collection_delete_preserves_readiness(monkeypatch, method, path, status, healthy):
+    async def handle(_transport, request):
+        return httpx.Response(status)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', handle)
+    with chroma_http._BoundedSession(trust_env=False) as session:
+        response = await ChromaDBAdapter._retry(lambda: session.request(method, 'http://synthetic.test' + path))
+        assert response.status_code == status
+        assert session.is_healthy() is healthy

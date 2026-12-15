@@ -6,6 +6,8 @@ import re
 import sys
 from datetime import datetime, timezone
 
+from core.config import JETSTREAM_ROLES
+
 
 class JSONFormatter(logging.Formatter):
     """JSON log formatter with structured fields."""
@@ -55,10 +57,6 @@ _JETSTREAM_EVENTS = {
     "Index reader release failed: %s": "index_reader_release_failed",
     "Index cleanup deferred: %s": "index_cleanup_retry",
 }
-_JETSTREAM_ROLES = {
-    "generic", "expert", "guidance", "openai-assistant", "libra-flow",
-    "ingest-space", "ingest-website",
-}
 
 
 class JetStreamFormatter(logging.Formatter):
@@ -67,7 +65,7 @@ class JetStreamFormatter(logging.Formatter):
     def __init__(self, plugin_type: str) -> None:
         super().__init__()
         role = plugin_type.lower()
-        self.role = role if role in _JETSTREAM_ROLES else None
+        self.role = role if role in JETSTREAM_ROLES else None
 
     def format(self, record: logging.LogRecord) -> str:
         level = next(name for threshold, name in (

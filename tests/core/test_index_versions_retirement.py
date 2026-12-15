@@ -54,10 +54,15 @@ async def test_retirement_preserves_readers_until_cleanup_and_fences_old_deliver
         assert set(rows) == set(generation_names(sources, claim.generation).values())
         for source in sources:
             assert (await adapter.get(source)).documents == ['published']
-        # A new question sees no publication while the existing reader stays pinned.
-        async with versions.read_scope(sources, 30, digest):
-            for source in sources:
-                assert (await adapter.get(source)).documents == []
+        # A linked question needs a matching publication; other sources stay empty.
+        if digest is not None:
+            with pytest.raises(ValueError, match='without published generation'):
+                async with versions.read_scope(sources, 30, digest):
+                    pytest.fail('unpublished linked source must not run a handler')
+        else:
+            async with versions.read_scope(sources, 30):
+                for source in sources:
+                    assert (await adapter.get(source)).documents == []
         for sequence in [1, 10, 19, 20]:
             with pytest.raises(ObsoleteCommand):
                 await versions.claim(logical, (sequence, 999), 30)

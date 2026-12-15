@@ -290,6 +290,9 @@ async def test_refused_broker_startup_omits_complete_configuration_sentinels(
         async def startup(self) -> None:
             pass
 
+        async def shutdown(self) -> None:
+            pass
+
     monkeypatch.setattr(main.PluginRegistry, "discover", lambda *_: Plugin)
     monkeypatch.setattr(main, "_create_adapters", lambda *_: None)
     monkeypatch.setattr("core.provider_factory.create_llm_adapter", lambda *_args, **_kwargs: object())

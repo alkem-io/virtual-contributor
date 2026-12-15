@@ -25,6 +25,11 @@ class LLMProvider(str, Enum):
 # fails at startup rather than during a multi-hour ingest run.
 MAX_CHUNK_SIZE = 100_000
 
+JETSTREAM_ROLES = frozenset({
+    "generic", "expert", "guidance", "openai-assistant", "libra-flow",
+    "ingest-space", "ingest-website",
+})
+
 
 class BaseConfig(BaseSettings):
     """Shared configuration consumed by every plugin.
@@ -94,10 +99,7 @@ class BaseConfig(BaseSettings):
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
         if self.messaging_transport == "jetstream":
-            if self.plugin_type.lower() not in {
-                "generic", "expert", "guidance", "openai-assistant", "libra-flow",
-                "ingest-space", "ingest-website",
-            }:
+            if self.plugin_type not in JETSTREAM_ROLES:
                 raise ValueError("Unsupported PLUGIN_TYPE for MESSAGING_TRANSPORT=jetstream")
             if not self.nats_url or not self.nats_url.strip():
                 raise ValueError("NATS_URL is required when MESSAGING_TRANSPORT=jetstream")

@@ -75,12 +75,14 @@ async def test_linked_revision_publication_query_and_refresh(caplog):
     versions = IndexVersions(kv)
     body = admitted('expert') | {'bodyOfKnowledgeID': data['bodyOfKnowledgeId'], 'knowledgeRevision': REVISION}
     handler = AsyncMock(return_value=Response(result='answer'))
-    # First use still runs with an empty scoped source; legacy data is never read.
+    # Linked first use fails before work; a source without a digest stays empty.
     rows[logical] = {'secret': ('legacy', {}, [])}
     async def empty(_event):
         assert (await store.get(logical)).documents == []
         return Response(result='empty')
-    assert not (await query(versions, body, empty))['failed']
+    assert (await query(versions, body, handler))['failed']
+    handler.assert_not_awaited()
+    assert not (await query(versions, {k: v for k, v in body.items() if k != 'knowledgeRevision'}, empty))['failed']
     await deliver(worker, message, data, plugin.handle)
     state, _ = await versions._load(source_key(logical))
     assert state.knowledge_revision == REVISION

@@ -238,7 +238,10 @@ async def test_real_builtin_http_write_respects_transport_boundary(monkeypatch, 
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
+    try:
+        peer = ThreadingHTTPServer(('127.0.0.1', 0), Peer)
+    except PermissionError:
+        pytest.skip('sandbox forbids listening sockets; run this test on the host')
     serving = threading.Thread(target=peer.serve_forever, kwargs={'poll_interval': .01})
     serving.start()
     # Use the real constructors and sessions, replacing only unrelated providers.
@@ -317,3 +320,11 @@ def test_expert_composition_preserves_explicit_jetstream_settings(monkeypatch):
     main._create_adapters(wiring.authority, Container(), wiring.plumbing)
     phoenix_client.assert_called_once()
     legacy_client.assert_not_called()
+
+
+async def test_real_http_peer_skips_when_loopback_is_denied(monkeypatch):
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(ThreadingHTTPServer, 'server_bind', Mock(side_effect=PermissionError('loopback forbidden')))
+    with pytest.raises(pytest.skip.Exception):
+        await test_real_builtin_http_write_respects_transport_boundary(monkeypatch, 'jetstream', False)

@@ -37,7 +37,7 @@ class OpenAIAssistantAdapter:
             for h in event.history
         ]
         messages.append({"role": "user", "content": event.message})
-        client = self.create_client(external.api_key)
+        client = AsyncOpenAI(api_key=external.api_key, timeout=self._default_timeout, max_retries=0)
         try:
             result = await client.responses.create(
                 model=model, instructions="\n\n".join(event.prompt or []),

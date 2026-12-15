@@ -70,6 +70,9 @@ class ChromaDBAdapter:
     def _create_client(host: str, port: int, settings: Settings):
         return create_http_client(host, port, settings)
 
+    def close(self) -> None:
+        self._client.close()
+
     def is_healthy(self) -> bool:
         return self._client.is_healthy()
 
@@ -282,7 +285,9 @@ class ChromaDBAdapter:
 
     async def delete_collection(self, collection: str) -> None:
         collection = cast(str, resolve_collection(self, collection, write=True))
+        await self._delete_physical_collection(collection)
 
+    async def _delete_physical_collection(self, collection: str) -> None:
         def _delete():
             try:
                 self._client.delete_collection(collection)

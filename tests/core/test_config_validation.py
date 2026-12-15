@@ -424,3 +424,10 @@ def test_website_page_limit_rejects_zero_from_environment(monkeypatch) -> None:
     monkeypatch.setenv('PROCESS_PAGES_LIMIT', '0')
     with pytest.raises(ValueError, match='process_pages_limit'):
         IngestWebsiteConfig(llm_base_url='http://local')
+
+
+@pytest.mark.parametrize('role', ['GENERIC', 'Ingest-Space'])
+def test_jetstream_rejects_noncanonical_plugin_role(role):
+    with pytest.raises(ValueError, match='Unsupported PLUGIN_TYPE'):
+        BaseConfig(plugin_type=role, messaging_transport='jetstream', llm_api_key='test',
+                   nats_url='nats://test', core_internal_url='http://core.test')

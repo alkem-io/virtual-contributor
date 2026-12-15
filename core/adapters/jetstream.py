@@ -430,11 +430,9 @@ class JetStreamEngine:
                 if completion.get("failed"):
                     logger.warning("VC engine result failed", extra={"correlation_id": str(invocation)})
         except ObsoleteCommand:
-            # A different stream sequence has its own acknowledgement. This
-            # job cannot win a claim on any further delivery of the old one.
-            require_ownership()
-            await message.ack_sync()
-            return
+            # Core admitted this job, even though a later job fenced its source.
+            completion["failed"] = True
+            logger.warning("VC engine result failed", extra={"correlation_id": str(invocation)})
         except Superseded:
             # A newer attempt of this same message owns its acknowledgement.
             logger.warning("VC index delivery superseded")

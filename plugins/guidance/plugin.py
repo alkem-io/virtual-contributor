@@ -294,8 +294,6 @@ class GuidancePlugin:
             from core.tracing import optional_span
 
             try:
-                # optional_span records any failure (content-gated) and
-                # re-raises; the outer handler isolates this collection.
                 with optional_span("vc.retrieval", kind=SpanKind.CLIENT):
                     result = await hybrid_retrieval.retrieve(
                         self._knowledge_store, collection, question,
@@ -325,6 +323,8 @@ class GuidancePlugin:
                             )
                             entries.append((i, doc, source, metadata))
             except Exception:
+                if self._local_history:
+                    raise
                 logger.warning("Failed to query collection %s", collection)
             return entries
 
@@ -334,9 +334,12 @@ class GuidancePlugin:
             embedding_scope: Any = scope() if callable(scope) else nullcontext()
             async with embedding_scope:
                 query_results = await asyncio.gather(
-                    *[_query_collection(c) for c in DEFAULT_COLLECTIONS]
+                    *[_query_collection(c) for c in DEFAULT_COLLECTIONS],
+                    return_exceptions=True,
                 )
             for entries in query_results:
+                if isinstance(entries, BaseException):
+                    raise entries
                 ranked.extend(entries)
         # Otherwise: small talk. All three collection queries are skipped
         # outright rather than run and discarded.

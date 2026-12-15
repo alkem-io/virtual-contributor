@@ -1,6 +1,7 @@
 """One worker can safely move on after a slow input or an obsolete command."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -29,7 +30,12 @@ async def test_obsolete_command_and_displaced_attempt_are_different(newer_sequen
     message.nak.assert_not_awaited()
     message.term.assert_not_awaited()
     handler.assert_not_awaited()
-    worker.connection.jetstream.return_value.publish.assert_not_awaited()
+    publish = worker.connection.jetstream.return_value.publish
+    if expect_ack:
+        publish.assert_awaited_once()
+        assert json.loads(publish.call_args.args[1])['failed'] is True
+    else:
+        publish.assert_not_awaited()
     await versions.activate(owner)
     async with versions.read_scope([logical], 5) as scope:
         assert scope.names == {logical: owner.generation}

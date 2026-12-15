@@ -197,7 +197,10 @@ class _BoundedSession(httpx.Client):
             check_operation_cancelled()
             response = super().send(request, **kwargs)
             operation.remaining()
-            healthy = response.is_success
+            healthy = response.is_success or (
+                response.status_code == 404 and request.method == 'DELETE'
+                and '/collections/' in request.url.path
+            )
             return response
         finally:
             _operation_cancelled.reset(token)
