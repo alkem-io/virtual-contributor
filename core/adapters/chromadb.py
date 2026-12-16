@@ -5,6 +5,7 @@ import contextvars
 import logging
 import json
 import re
+import threading
 from contextlib import asynccontextmanager
 from typing import Any, Protocol, cast
 
@@ -62,6 +63,7 @@ class ChromaDBAdapter:
                 chroma_client_auth_credentials=credentials,
             )
         self._connect_args: tuple[str, int, Settings] | None = None
+        self._connect_lock = threading.Lock()
         try:
             self._client = self._create_client(host, port, settings)
         except (ValueError, OSError, httpx.HTTPError):
@@ -76,13 +78,17 @@ class ChromaDBAdapter:
         )
 
     def _ensure_client(self):
-        if self._client is None:
+        if self._client is not None:
+            return self._client
+        with self._connect_lock:
+            if self._client is not None:
+                return self._client
             if self._connect_args is None:
                 raise RuntimeError("ChromaDBAdapter client is closed")
             host, port, settings = self._connect_args
             self._client = self._create_client(host, port, settings)
             self._connect_args = None
-        return self._client
+            return self._client
 
     @staticmethod
     def _create_client(host: str, port: int, settings: Settings):
@@ -167,10 +173,10 @@ class ChromaDBAdapter:
         if resolved is None:
             return QueryResult(documents=[[]], metadatas=[[]], distances=[[]], ids=[[]])
         collection = resolved
-        client = self._ensure_client()
         query_embeddings = await self._embed_query(query_texts)
 
         def _query():
+            client = self._ensure_client()
             col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
@@ -233,11 +239,11 @@ class ChromaDBAdapter:
 
         # The store has no text-only query: a vector is still required, and the
         # document predicate narrows the candidates it ranks.
-        client = self._ensure_client()
         query_embeddings = await self._embed_query([" ".join(terms)])
         where_document = self._document_predicate(terms)
 
         def _query():
+            client = self._ensure_client()
             col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
@@ -288,9 +294,9 @@ class ChromaDBAdapter:
             raise ValueError(
                 "Precomputed embeddings are required when embedding_function=None"
             )
-        client = self._ensure_client()
 
         def _ingest():
+            client = self._ensure_client()
             col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
@@ -311,9 +317,8 @@ class ChromaDBAdapter:
         await self._delete_physical_collection(collection)
 
     async def _delete_physical_collection(self, collection: str) -> None:
-        client = self._ensure_client()
-
         def _delete():
+            client = self._ensure_client()
             try:
                 client.delete_collection(collection)
             except Exception as exc:
@@ -336,9 +341,9 @@ class ChromaDBAdapter:
         if resolved is None:
             return GetResult(ids=[], documents=[], metadatas=[])
         collection = resolved
-        client = self._ensure_client()
 
         def _get():
+            client = self._ensure_client()
             col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
@@ -368,9 +373,9 @@ class ChromaDBAdapter:
         where: dict | None = None,
     ) -> None:
         collection = cast(str, resolve_collection(self, collection, write=True))
-        client = self._ensure_client()
 
         def _delete_items():
+            client = self._ensure_client()
             try:
                 col = client.get_or_create_collection(
                     collection,
