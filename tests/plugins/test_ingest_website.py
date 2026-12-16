@@ -27,7 +27,14 @@ def _resolve_crawler_test_hosts(monkeypatch: pytest.MonkeyPatch):
     original_resolver = url_guard.resolve_host
 
     async def resolve_host(host: str) -> list[str]:
-        if host == "example.com":
+        if host in {
+            "example.com",
+            "www.example.com",
+            "example.org",
+            "www.example.org",
+            "docs.example.org",
+            "example.net",
+        }:
             return ["93.184.216.34"]
         return await original_resolver(host)
 
@@ -38,6 +45,13 @@ class TestCrawler:
     def test_domain_boundary(self):
         assert _is_same_domain("https://example.com", "https://example.com/page")
         assert not _is_same_domain("https://example.com", "https://other.com/page")
+
+    def test_site_boundary_treats_www_as_its_apex(self):
+        assert _is_same_domain("https://www.example.org", "https://example.org/page")
+        assert _is_same_domain("https://example.org", "https://www.example.org/page")
+        assert not _is_same_domain("https://www.example.org", "https://docs.example.org/")
+        assert not _is_same_domain("https://www.example.org", "https://example.net/")
+        assert not _is_same_domain("https://www.example.org", "https://user:pass@example.org/")
 
     def test_url_normalization(self):
         assert _normalize_url("https://example.com/page#section") == "https://example.com/page"
@@ -209,6 +223,80 @@ class TestCrawlFunction:
         # Results carry the normalized URL, which has no trailing slash.
         docs_urls = [r["url"] for r in results if r["url"] == "https://example.com/docs/en"]
         assert len(docs_urls) == 1
+
+    async def test_strict_crawl_follows_www_base_redirect_to_apex(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            if url == "https://www.example.org/":
+                return httpx.Response(301, headers={"location": "https://example.org/"})
+            assert url == "https://example.org/"
+            return _mock_response(_html_page("Home", "Welcome"))
+
+        with self._patch_transport(handler):
+            results = await crawl("https://www.example.org", page_limit=5, require_complete=True)
+
+        assert [page["url"] for page in results] == ["https://example.org/"]
+
+    async def test_strict_crawl_follows_apex_base_redirect_to_www(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            if url == "https://example.org/":
+                return httpx.Response(301, headers={"location": "https://www.example.org/"})
+            assert url == "https://www.example.org/"
+            return _mock_response(_html_page("Home", "Welcome"))
+
+        with self._patch_transport(handler):
+            results = await crawl("https://example.org", page_limit=5, require_complete=True)
+
+        assert [page["url"] for page in results] == ["https://www.example.org/"]
+
+    @pytest.mark.parametrize(
+        "location",
+        ["https://docs.example.org/", "https://example.net/"],
+    )
+    async def test_strict_crawl_rejects_redirect_to_another_site(self, location: str):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"location": location})
+
+        with self._patch_transport(handler):
+            with pytest.raises(CrawlError, match="unread page"):
+                await crawl("https://www.example.org", page_limit=5, require_complete=True)
+
+    async def test_links_between_www_and_apex_forms_are_followed_once(self):
+        pages = {
+            "https://www.example.org/": _html_page(
+                "Home", "Home page", ["https://example.org/about", "https://www.example.org/"]
+            ),
+            "https://example.org/about": _html_page(
+                "About",
+                "About page",
+                ["https://www.example.org/contact", "https://example.org/contact"],
+            ),
+            "https://www.example.org/contact": _html_page(
+                "Contact", "Contact page", ["https://example.org/"]
+            ),
+        }
+        requested: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            requested.append(url)
+            assert url in pages
+            return _mock_response(pages[url])
+
+        with self._patch_transport(handler):
+            results = await crawl("https://www.example.org", page_limit=10, require_complete=True)
+
+        assert [page["url"] for page in results] == [
+            "https://www.example.org/",
+            "https://example.org/about",
+            "https://www.example.org/contact",
+        ]
+        assert requested == [
+            "https://www.example.org/",
+            "https://example.org/about",
+            "https://www.example.org/contact",
+        ]
 
     async def test_redirect_to_private_address_is_refused_before_the_crawler_requests_it(
         self,
