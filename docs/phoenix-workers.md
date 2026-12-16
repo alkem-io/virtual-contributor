@@ -81,7 +81,9 @@ messages are omitted. Existing library handlers are routed through this boundary
 at startup. Arguments, logger names, exception types/messages, causes, stacks,
 configuration values and content are never formatted. A failed handler result
 also emits `invocation_failed`; an escaping startup/runtime error emits a safe
-failure event and exits with status 1. RabbitMQ keeps its existing logging format.
+failure event and exits with status 1. A record that cannot be written to stdout
+is dropped; the standard library's report of the raw message and arguments to
+stderr is disabled for this sink. RabbitMQ keeps its existing logging format.
 
 ## Query configuration
 
@@ -453,6 +455,9 @@ the next interval. Failed deletion leaves extra isolated data, never deletion
 authority over the active snapshot. Restore service, check NATS storage capacity
 and permissions, and allow sweeps to converge before manually removing data. A
 missing registry record is never deletion authority over an orphaned collection.
+Neither is a record the worker cannot read, such as one in an earlier format:
+the sweep emits `index_cleanup_retry`, keeps that source's collections and
+continues with the rest of the page until an operator repairs the record.
 
 For a named unused source, internal operator maintenance can use
 `await versions.published(logical)` for a dry read, then

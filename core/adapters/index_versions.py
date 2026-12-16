@@ -308,6 +308,7 @@ class IndexVersions:
                 lambda: store._client.list_collections(limit=CLEANUP_PAGE_SIZE, offset=offset),
             )
             deleted = 0
+            invalid: set[str] = set()
             for collection in collections:
                 name = collection.name
                 base = name
@@ -321,8 +322,16 @@ class IndexVersions:
                     continue
                 key = 's.' + match[1]
                 order = [int(match[2]), int(match[3])]
-                while True:
-                    state, revision = await self._load(key)
+                while key not in invalid:
+                    try:
+                        state, revision = await self._load(key)
+                    except ValueError as exc:
+                        # An unreadable record is not deletion authority either.
+                        # Keep this source's collections; broker errors still
+                        # propagate and retry the page.
+                        logger.warning('Index cleanup deferred: %s', type(exc).__name__)
+                        invalid.add(key)
+                        break
                     if revision == 0:
                         break  # Missing registry is a restore incident, not deletion authority.
                     now = time.time()

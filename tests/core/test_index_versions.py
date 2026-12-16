@@ -82,6 +82,17 @@ def chroma():
     return adapter, collections
 
 
+async def reached(hook: asyncio.Event, task: asyncio.Task) -> None:
+    """Fail, rather than hang, when a task ends or stalls before its hook."""
+    waiting = asyncio.ensure_future(hook.wait())
+    await asyncio.wait({waiting, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    if not hook.is_set():
+        task.cancel()
+        outcome = (await asyncio.gather(task, return_exceptions=True))[0]
+        pytest.fail(f'task did not reach its hook: {outcome!r}')
+
+
 async def write(versions, adapter, logical, order, text):
     claim = await versions.claim(logical, order, 30)
     async with VersionScope(versions, {logical: claim.generation}, writable=True):
@@ -426,7 +437,7 @@ async def test_late_publication_cas_after_cleanup_or_successor(monkeypatch):
         return await real_update(key, value, last)
     kv.update = delayed
     publish = asyncio.create_task(versions.activate(claim))
-    await submitted.wait()
+    await reached(submitted, publish)
     monkeypatch.setattr('core.adapters.index_versions.time.time', lambda: 10**12)
     await versions.cleanup(adapter)
     assert claim.generation not in rows
@@ -457,6 +468,31 @@ async def test_failed_cleanup_preserves_authority_and_legacy_reads(monkeypatch):
     await versions.sweep()
     assert old.generation not in rows and new.generation in rows
     assert (await adapter.get('source')).documents == ['AMQP content']
+
+
+async def test_unreadable_record_keeps_its_source_without_stalling_the_page(caplog):
+    from nats.errors import TimeoutError as NATSTimeout
+
+    kv = MemoryKV()
+    versions = IndexVersions(kv)
+    adapter, rows = chroma()
+    damaged = [await write(versions, adapter, 'damaged', order, 'kept') for order in [(1, 1), (2, 1)]]
+    old = await write(versions, adapter, 'healthy', (1, 1), 'old')
+    new = await write(versions, adapter, 'healthy', (2, 1), 'new')
+    # A record in the previous registry format, which every reader refuses.
+    entry = kv.entries[source_key('damaged')]
+    record = json.loads(entry.value)
+    record.pop('knowledge_revision')
+    entry.value = json.dumps(record).encode()
+    versions.stores.add(adapter)
+    await versions.sweep()
+    assert {claim.generation for claim in damaged}.issubset(rows)
+    assert old.generation not in rows and new.generation in rows
+    assert caplog.text.count('Index cleanup deferred') == 1
+    # Only an unreadable record is skipped; a broker failure still retries the page.
+    kv.get = AsyncMock(side_effect=NATSTimeout)
+    with pytest.raises(NATSTimeout):
+        await versions.cleanup(adapter)
 
 
 async def test_real_pipeline_failed_and_empty_publication_never_exposes_partial_or_summary():
@@ -585,7 +621,7 @@ async def test_pin_cas_racing_activation_retries_before_using_deleted_generation
         async with versions.read_scope(['source'], 30):
             return (await adapter.get('source')).documents
     reading = asyncio.create_task(reader())
-    await entered.wait()
+    await reached(entered, reading)
     new = await write(versions, adapter, 'source', (2, 1), 'new')
     await versions.cleanup(adapter)
     assert old.generation not in rows

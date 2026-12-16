@@ -205,6 +205,28 @@ def test_allowlist_ignores_arguments_extra_and_preexisting_library_sink(capsys, 
     assert [event['event'] for event in events] == ['diagnostic_warning', *['diagnostic_failure'] * 3]
 
 
+@pytest.mark.parametrize('failing', ['write', 'flush'])
+def test_failed_sink_does_not_report_the_raw_record(monkeypatch, capsys, failing):
+    class Sink:
+        def write(self, _text):
+            if failing == 'write':
+                raise OSError(MARKERS[4])
+
+        def flush(self):
+            if failing == 'flush':
+                raise OSError(MARKERS[4])
+
+    # The standard library prints the record only in this, its default, mode.
+    monkeypatch.setattr(logging, 'raiseExceptions', True)
+    monkeypatch.setattr(sys, 'stdout', Sink())
+    setup_logging('INFO', 'generic', messaging_transport='jetstream')
+    logging.getLogger('provider.synthetic-logger-name').warning(
+        'nested source=%s title=%s', MARKERS[0], MARKERS[3],
+    )
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ''
+
+
 def test_rabbitmq_keeps_existing_formatter(capsys):
     setup_logging('INFO', 'generic')
     logging.getLogger('legacy').warning('legacy %s', 'detail', extra={'correlation_id': 'legacy-id'})

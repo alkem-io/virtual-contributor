@@ -283,6 +283,17 @@ async def test_stuck_custom_workers_do_not_accumulate_and_capacity_recovers(monk
     assert await ChromaDBAdapter._retry(lambda: 'recovered') == 'recovered'
 
 
+def test_failed_thread_launch_returns_its_worker_slot(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(chroma_http.threading.Thread, 'start',
+                       Mock(side_effect=RuntimeError("can't start new thread")))
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match='new thread'):
+                chroma_http.submit_sync(lambda: pytest.fail('worker must not run'), slots)
+    assert chroma_http.submit_sync(lambda: 'recovered', slots).result(5) == 'recovered'
+
+
 async def test_expiry_before_worker_entry_never_calls_mutation(monkeypatch):
     operation = chroma_http.Operation()
     submit = chromadb.submit_sync

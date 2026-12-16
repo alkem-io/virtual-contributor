@@ -48,7 +48,12 @@ def submit_sync(fn, slots: threading.BoundedSemaphore | None = None) -> concurre
         finally:
             slots.release()
 
-    threading.Thread(target=run, daemon=True, name='chroma-sync').start()
+    try:
+        threading.Thread(target=run, daemon=True, name='chroma-sync').start()
+    except BaseException:
+        # The worker never ran, so its release never will.
+        slots.release()
+        raise
     return future
 
 

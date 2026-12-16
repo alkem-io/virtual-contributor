@@ -91,6 +91,13 @@ class JetStreamFormatter(logging.Formatter):
         return json.dumps(entry)
 
 
+class _JetStreamHandler(logging.StreamHandler):
+    def handleError(self, record: logging.LogRecord) -> None:
+        # The default reports a failed write by printing the unformatted
+        # message and its arguments to stderr, around the formatter.
+        pass
+
+
 def setup_logging(
     level: str = "INFO", plugin_type: str = "", *, messaging_transport: str = "rabbitmq",
 ) -> None:
@@ -99,8 +106,9 @@ def setup_logging(
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     root.handlers.clear()
 
-    handler = logging.StreamHandler(sys.stdout)
-    if messaging_transport == "jetstream":
+    jetstream = messaging_transport == "jetstream"
+    handler = (_JetStreamHandler if jetstream else logging.StreamHandler)(sys.stdout)
+    if jetstream:
         # Libraries may install their own stderr handlers or stop propagation.
         # Bring existing loggers through the same output boundary at bootstrap.
         for value in list(logging.Logger.manager.loggerDict.values()):
