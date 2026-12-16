@@ -15,9 +15,9 @@ from tests.plugins.test_workshop_payload import (
 
 
 @pytest.mark.parametrize('design', ['Design: 1-2-4-All', 'Design: 1-2-4-All\n' + 'Detailed agenda.\n' * 1000], ids=['short', 'long'])
-async def test_libra_flow_workshop_clarify_generate_and_refine_with_retrieval(design):
-    plugin_class = PluginRegistry().discover('libra-flow')
-    assert plugin_class.name == 'libra-flow'
+async def test_generic_workshop_clarify_generate_and_refine_with_retrieval(design):
+    plugin_class = PluginRegistry().discover('generic')
+    assert plugin_class.name == 'generic'
     store = MockKnowledgeStorePort()
     marker = 'Use 1-2-4-All for inclusive participation.'
     store.collections['workshop-knowledge'] = [
@@ -30,7 +30,7 @@ async def test_libra_flow_workshop_clarify_generate_and_refine_with_retrieval(de
         'role': None, 'duration': None, 'workshop_type': None, 'purpose': None,
         'audience_size': None, 'question': 'How long and how many people?', 'complete': False,
     })]
-    first = await plugin.handle(make_input(engine='libra-flow', promptGraph=graph,
+    first = await plugin.handle(make_input(engine='generic', promptGraph=graph,
         bodyOfKnowledgeID='workshop', message='Help me design a workshop.'))
     assert first.result == 'How long and how many people?'
     assert not store.query_calls
@@ -41,7 +41,7 @@ async def test_libra_flow_workshop_clarify_generate_and_refine_with_retrieval(de
     slots = {'role': 'facilitator', 'duration': '2 hours', 'workshop_type': 'online',
              'purpose': 'team building', 'audience_size': 20, 'question': '', 'complete': True}
     ScriptedChatModel.responses = [json.dumps(slots), json.dumps({'action': 'generate'}), design]
-    second = await plugin.handle(make_input(engine='libra-flow', promptGraph=graph,
+    second = await plugin.handle(make_input(engine='generic', promptGraph=graph,
         bodyOfKnowledgeID='workshop', message='20 people online for 2 hours of team building.', history=history))
     assert second.result == design
     assert marker in ScriptedChatModel.calls[-1][0].content
@@ -52,7 +52,7 @@ async def test_libra_flow_workshop_clarify_generate_and_refine_with_retrieval(de
     ScriptedChatModel.responses = [json.dumps(slots), json.dumps({'action': 'refine'}),
                                   json.dumps({'current': second.result}), 'Revised: shorter 1-2-4-All']
     third_start = len(ScriptedChatModel.calls)
-    third = await plugin.handle(make_input(engine='libra-flow', promptGraph=graph,
+    third = await plugin.handle(make_input(engine='generic', promptGraph=graph,
         bodyOfKnowledgeID='workshop', message='Make it shorter.', history=history))
     conversation = '\n'.join(f"{turn['role']}:\n{turn['content']}" for turn in history)
     conversation += '\nhuman:\nMake it shorter.'

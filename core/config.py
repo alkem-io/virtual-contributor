@@ -26,7 +26,7 @@ class LLMProvider(str, Enum):
 MAX_CHUNK_SIZE = 100_000
 
 JETSTREAM_ROLES = frozenset({
-    "generic", "expert", "guidance", "openai-assistant", "libra-flow",
+    "generic", "expert", "guidance", "openai-assistant",
     "ingest-space", "ingest-website",
 })
 
@@ -99,6 +99,11 @@ class BaseConfig(BaseSettings):
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
         if self.messaging_transport == "jetstream":
+            if self.plugin_type == "libra-flow":
+                raise ValueError(
+                    "Unsupported PLUGIN_TYPE 'libra-flow' for MESSAGING_TRANSPORT=jetstream: "
+                    "the workshop flow now runs on the generic role with a saved prompt graph"
+                )
             if self.plugin_type not in JETSTREAM_ROLES:
                 raise ValueError("Unsupported PLUGIN_TYPE for MESSAGING_TRANSPORT=jetstream")
             if not self.nats_url or not self.nats_url.strip():

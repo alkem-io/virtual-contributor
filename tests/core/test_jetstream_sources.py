@@ -91,7 +91,7 @@ async def test_citations_never_make_an_empty_response_successful(plugin, answer)
     assert result['failed'] is True
 
 
-@pytest.mark.parametrize('plugin', ['generic', 'openai-assistant', 'libra-flow'])
+@pytest.mark.parametrize('plugin', ['generic', 'openai-assistant'])
 async def test_other_workers_keep_the_exact_body(plugin):
     answer = ' Answer with **formatting**\n\tand spacing. '
     result = await completion(plugin, answer, [Source(title='Useful', uri='https://alkem.io')])

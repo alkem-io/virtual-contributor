@@ -15,13 +15,9 @@ from core.ports.knowledge_store import KnowledgeStorePort
 from core.ports.llm import LLMPort
 from tests.conftest import MockEmbeddingsPort, MockKnowledgeStorePort, MockLLMPort, make_input
 from tests.core.test_ingestion_workers import snapshot
-from tests.plugins.test_workshop_payload import (
-    PAYLOAD_PATH, ScriptedChatModel, _LLMAdapter,
-    _reset_scripted_model as _reset_scripted_model,
-)
 
 
-@pytest.mark.parametrize('engine', ['generic', 'expert', 'guidance', 'openai-assistant', 'libra-flow', 'ingest-space', 'ingest-website'])
+@pytest.mark.parametrize('engine', ['generic', 'expert', 'guidance', 'openai-assistant', 'ingest-space', 'ingest-website'])
 async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypatch, engine):
     monkeypatch.setenv('PLUGIN_TYPE', engine)
     monkeypatch.setenv('MESSAGING_TRANSPORT', 'jetstream')
@@ -43,17 +39,8 @@ async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypat
         monkeypatch.setattr('core.provider_factory.create_llm_adapter', own_key_llm)
     crawler = AsyncMock(return_value=[])
     monkeypatch.setattr('plugins.ingest_website.plugin.crawl', crawler)
-    if engine == 'libra-flow':
-        ScriptedChatModel.responses = [json.dumps({
-            'role': None, 'duration': None, 'workshop_type': None, 'purpose': None,
-            'audience_size': None, 'question': 'Answer', 'complete': False,
-        })]
-        graph_llm = _LLMAdapter(ScriptedChatModel())
-    else:
-        graph_llm = llm
-
     def wire(config, container, *_args):
-        container.register(LLMPort, graph_llm)
+        container.register(LLMPort, llm)
         container.register(KnowledgeStorePort, store)
         container.register(EmbeddingsPort, MockEmbeddingsPort())
         container.register(OpenAIAssistantAdapter, assistant)
@@ -74,9 +61,7 @@ async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypat
                 {'role': 'human', 'content': 'Question'}, {'role': 'assistant', 'content': 'Prior answer'},
             ], externalConfig={'model': 'gpt-4.1-mini' if engine == 'openai-assistant' else 'GPT_4O', **(
                 {'apiKey': 'assistant-fixture-key'} if engine == 'openai-assistant' else {}
-            )}, promptGraph=(
-                json.loads(PAYLOAD_PATH.read_text()) if engine == 'libra-flow' else None
-            ))
+            )})
         results.append(await handle(event))
 
     monkeypatch.setattr(JetStreamEngine, 'start', consume)
@@ -95,6 +80,53 @@ async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypat
     if engine == 'ingest-website':
         crawler.assert_awaited_once_with('https://alkem.io', page_limit=73, require_complete=True)
     graphql.assert_not_called()
+
+
+async def test_generic_starts_and_answers_plain_query_when_configured_store_is_unreachable(monkeypatch):
+    from core.adapters.chromadb import ChromaDBAdapter
+
+    monkeypatch.setenv('PLUGIN_TYPE', 'generic')
+    monkeypatch.setenv('MESSAGING_TRANSPORT', 'jetstream')
+    monkeypatch.setenv('NATS_URL', 'nats://test')
+    monkeypatch.setenv('CORE_INTERNAL_URL', 'http://core.test')
+    monkeypatch.setenv('LLM_API_KEY', 'test')
+    monkeypatch.setenv('VECTOR_DB_HOST', 'chroma.test')
+    monkeypatch.setenv('VECTOR_DB_PORT', '8765')
+    monkeypatch.setenv('EMBEDDINGS_API_KEY', 'test')
+    monkeypatch.setenv('EMBEDDINGS_ENDPOINT', 'http://embeddings.test')
+    attempts = []
+
+    def create_client(*_args):
+        attempts.append(_args)
+        raise ValueError('Could not connect to a Chroma server. Are you sure it is running?')
+
+    monkeypatch.setattr(ChromaDBAdapter, '_create_client', create_client)
+    llm = MockLLMPort(response='Plain answer')
+    monkeypatch.setattr('core.provider_factory.create_llm_adapter', lambda *_a, **_k: llm)
+    monkeypatch.setattr(
+        'core.adapters.openai_compatible_embeddings.OpenAICompatibleEmbeddingsAdapter',
+        lambda **_kw: MockEmbeddingsPort(),
+    )
+    results = []
+
+    async def consume(worker, handle):
+        assert worker.plugin_type == 'generic'
+        results.append(await handle(make_input(engine='generic', message='Hello', history=[
+            {'role': 'human', 'content': 'Earlier question'},
+            {'role': 'assistant', 'content': 'Earlier answer'},
+        ])))
+
+    monkeypatch.setattr(JetStreamEngine, 'start', consume)
+    monkeypatch.setattr(main.HealthServer, 'start', AsyncMock())
+    monkeypatch.setattr(asyncio.get_running_loop(), 'add_signal_handler', lambda _signum, stop: stop())
+    await main._run(main._load_config())
+    assert results[0].result == 'Plain answer'
+    assert llm.calls == [[
+        {'role': 'human', 'content': 'Earlier question'},
+        {'role': 'assistant', 'content': 'Earlier answer'},
+        {'role': 'human', 'content': 'Hello'},
+    ]]
+    assert len(attempts) == 1
 
 
 async def test_bootstrap_readiness_tracks_chroma_even_with_tracing(monkeypatch):
@@ -258,7 +290,7 @@ async def test_production_entrypoint_uses_versioned_storage_with_real_start(monk
     connection.close.assert_awaited_once()
 
 
-@pytest.mark.parametrize('engine', ['generic', 'expert', 'guidance', 'libra-flow'])
+@pytest.mark.parametrize('engine', ['generic', 'expert', 'guidance'])
 async def test_own_key_requests_freeze_startup_settings_and_isolate_concurrent_scopes(monkeypatch, engine):
     from core.config import BaseConfig, LLMProvider
     from core.events.input import Input

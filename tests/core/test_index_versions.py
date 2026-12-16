@@ -396,10 +396,8 @@ async def test_real_rag_plugins_read_only_active_logical_sources(engine, hierarc
         assert any('subspaceId' in str(kwargs.get('where')) for _, kwargs in adapter._query_calls)
 
 
-@pytest.mark.parametrize('engine', ['generic', 'libra-flow'])
-async def test_saved_workshop_graph_reads_active_generation(engine):
+async def test_saved_workshop_graph_reads_active_generation():
     from plugins.generic.plugin import GenericPlugin
-    from plugins.libra_flow.plugin import LibraFlowPlugin
     from tests.conftest import make_input
     from tests.plugins.test_workshop_payload import PAYLOAD_PATH, ScriptedChatModel, _LLMAdapter
 
@@ -411,8 +409,8 @@ async def test_saved_workshop_graph_reads_active_generation(engine):
         'role': 'facilitator', 'duration': '2 hours', 'workshop_type': 'in-person',
         'purpose': 'team building', 'audience_size': 20, 'question': None, 'complete': True,
     }), json.dumps({'action': 'generate'}), 'Workshop design']
-    plugin = (GenericPlugin if engine == 'generic' else LibraFlowPlugin)(_LLMAdapter(llm), knowledge_store=adapter)
-    event = make_input(engine=engine, bodyOfKnowledgeID='workshop', promptGraph=json.loads(PAYLOAD_PATH.read_text()))
+    plugin = GenericPlugin(_LLMAdapter(llm), knowledge_store=adapter)
+    event = make_input(engine='generic', bodyOfKnowledgeID='workshop', promptGraph=json.loads(PAYLOAD_PATH.read_text()))
     async with versions.read_scope(['workshop-knowledge'], 30):
         result = await plugin.handle(event)
     assert result.result == 'Workshop design'

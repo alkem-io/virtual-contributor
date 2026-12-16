@@ -56,6 +56,46 @@ def configured_store(monkeypatch, transport, tracing=False, selector=False, cred
     return store, raw
 
 
+async def test_generic_jetstream_store_defers_unreachable_startup_and_reconnects(monkeypatch):
+    from tests.conftest import MockEmbeddingsPort, MockLLMPort
+
+    client = Mock()
+    client.get_or_create_collection.return_value.query.return_value = {
+        'documents': [['Recovered passage']], 'metadatas': [[{}]],
+        'distances': [[0.0]], 'ids': [['1']],
+    }
+    attempts = []
+
+    def create_client(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise ValueError('Could not connect to a Chroma server. Are you sure it is running?')
+        return client
+
+    monkeypatch.setattr(ChromaDBAdapter, '_create_client', create_client)
+    monkeypatch.setattr('core.provider_factory.create_llm_adapter', lambda *_a, **_k: MockLLMPort())
+    monkeypatch.setattr(
+        'core.adapters.openai_compatible_embeddings.OpenAICompatibleEmbeddingsAdapter',
+        lambda **_kw: MockEmbeddingsPort(),
+    )
+    config = BaseConfig(
+        plugin_type='generic', messaging_transport='jetstream',
+        nats_url='nats://test', core_internal_url='http://core.test', llm_api_key='test',
+        vector_db_host='chroma.test', vector_db_port=8765,
+        embeddings_api_key='test', embeddings_endpoint='http://embeddings.test',
+    )
+    container = Container()
+    main._create_adapters(config, container)
+    store = container.resolve(KnowledgeStorePort)
+    assert len(attempts) == 1
+    assert not store.is_healthy()
+
+    result = await store.query('knowledge', ['question'])
+    assert len(attempts) == 2
+    assert result.documents == [['Recovered passage']]
+    store.close()
+
+
 @pytest.mark.parametrize('transport', ['rabbitmq', 'jetstream'])
 @pytest.mark.parametrize('tracing', [False, True])
 @pytest.mark.parametrize('selector', [False, True])

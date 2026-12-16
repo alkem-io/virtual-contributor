@@ -16,7 +16,7 @@ from core.events.response import Response
 from plugins.generic.plugin import GenericPlugin
 from tests.conftest import MockLLMPort, make_input
 
-QUERY_ENGINES = ['generic', 'expert', 'guidance', 'openai-assistant', 'libra-flow']
+QUERY_ENGINES = ['generic', 'expert', 'guidance', 'openai-assistant']
 
 
 def command_for(engine):

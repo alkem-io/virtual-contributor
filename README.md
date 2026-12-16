@@ -253,12 +253,15 @@ curl http://localhost:8080/readyz    # Readiness probe (RabbitMQ + plugin status
 
 ## Configuration
 
-Phoenix deployments can opt all seven workers into JetStream with
+Phoenix deployments can opt all six workers (`generic`, `expert`, `guidance`,
+`openai-assistant`, `ingest-space` and `ingest-website`) into JetStream with
 `MESSAGING_TRANSPORT=jetstream`, `NATS_URL` and `CORE_INTERNAL_URL`. Each worker
 uses its own subject and durable consumer; generic retains `vc-engine-generic`.
-See [Phoenix workers](docs/phoenix-workers.md) for exact environment settings,
-query and ingestion contracts, Responses migration, workshop graph configuration
-and rollout prerequisites. RabbitMQ remains the default transport.
+The workshop is the graph in `docs/prompt-graphs/workshop-design.json` saved on
+a generic contributor. See [Phoenix workers](docs/phoenix-workers.md) for exact
+environment settings, query and ingestion contracts, Responses migration,
+workshop graph configuration and rollout prerequisites. RabbitMQ remains the
+default transport.
 
 All configuration is via environment variables (or `.env` file). See `.env.example` for a complete reference.
 
@@ -266,7 +269,7 @@ All configuration is via environment variables (or `.env` file). See `.env.examp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PLUGIN_TYPE` | `generic` | Plugin to run (`expert`, `generic`, `guidance`, `openai-assistant`, `libra-flow`, `ingest-website`, `ingest-space`) |
+| `PLUGIN_TYPE` | `generic` | Plugin to run (`expert`, `generic`, `guidance`, `openai-assistant`, `ingest-website`, `ingest-space`) |
 | `LOG_LEVEL` | `INFO` | Logging level |
 | `HEALTH_PORT` | `8080` | Health server port |
 

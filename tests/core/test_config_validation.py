@@ -431,3 +431,21 @@ def test_jetstream_rejects_noncanonical_plugin_role(role):
     with pytest.raises(ValueError, match='Unsupported PLUGIN_TYPE'):
         BaseConfig(plugin_type=role, messaging_transport='jetstream', llm_api_key='test',
                    nats_url='nats://test', core_internal_url='http://core.test')
+
+
+def test_jetstream_refuses_retired_libra_flow_role():
+    with pytest.raises(ValueError) as excinfo:
+        BaseConfig(plugin_type='libra-flow', messaging_transport='jetstream', llm_api_key='test',
+                   nats_url='nats://test', core_internal_url='http://core.test')
+    message = str(excinfo.value)
+    assert "Unsupported PLUGIN_TYPE 'libra-flow'" in message
+    assert 'the workshop flow now runs on the generic role with a saved prompt graph' in message
+
+
+def test_jetstream_has_exactly_six_worker_roles():
+    from core.config import JETSTREAM_ROLES
+
+    assert JETSTREAM_ROLES == {
+        'generic', 'expert', 'guidance', 'openai-assistant',
+        'ingest-space', 'ingest-website',
+    }

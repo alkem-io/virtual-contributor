@@ -568,13 +568,21 @@ def _create_adapters(
             store_factory = LegacyChromaDBAdapter
 
         embeddings_adapter = container._bindings.get(EmbeddingsPort)
-        knowledge_store: KnowledgeStorePort = store_factory(
-            host=config.vector_db_host,
-            port=config.vector_db_port,
-            credentials=config.vector_db_credentials,
-            embeddings=embeddings_adapter,
-            distance_fn=config.vector_db_distance_fn,
-        )
+        store_kwargs: dict[str, Any] = {
+            "host": config.vector_db_host,
+            "port": config.vector_db_port,
+            "credentials": config.vector_db_credentials,
+            "embeddings": embeddings_adapter,
+            "distance_fn": config.vector_db_distance_fn,
+        }
+        if (
+            store_factory is ChromaDBAdapter
+            and config.messaging_transport == "jetstream"
+            and config.plugin_type == "generic"
+        ):
+            # Plain generic chat must work when an optional store is down at boot.
+            store_kwargs["defer_connect_errors"] = True
+        knowledge_store: KnowledgeStorePort = store_factory(**store_kwargs)
         if isinstance(knowledge_store, ChromaDBAdapter):
             container.register(ChromaDBAdapter, knowledge_store)
         if config.tracing_enabled:

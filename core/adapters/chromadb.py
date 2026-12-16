@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Protocol, cast
 
 import chromadb
+import httpx
 from chromadb.config import Settings
 
 from core.adapters.chroma_http import (
@@ -52,6 +53,7 @@ class ChromaDBAdapter:
         credentials: str | None = None,
         embeddings: EmbedFn | None = None,
         distance_fn: str = "cosine",
+        defer_connect_errors: bool = False,
     ) -> None:
         settings = chromadb.config.Settings()
         if credentials:
@@ -59,22 +61,40 @@ class ChromaDBAdapter:
                 chroma_client_auth_provider="chromadb.auth.token_authn.TokenAuthClientProvider",
                 chroma_client_auth_credentials=credentials,
             )
-        self._client = self._create_client(host, port, settings)
+        self._connect_args: tuple[str, int, Settings] | None = None
+        try:
+            self._client = self._create_client(host, port, settings)
+        except (ValueError, OSError, httpx.HTTPError):
+            if not defer_connect_errors:
+                raise
+            self._client = None
+            self._connect_args = (host, port, settings)
         self._embeddings = embeddings
         self._distance_fn = distance_fn
         self._query_embedding_cache: contextvars.ContextVar[dict[tuple[str, ...], asyncio.Task[list[list[float]]] | list[list[float]]] | None] = contextvars.ContextVar(
             "chroma_query_embedding_cache", default=None,
         )
 
+    def _ensure_client(self):
+        if self._client is None:
+            if self._connect_args is None:
+                raise RuntimeError("ChromaDBAdapter client is closed")
+            host, port, settings = self._connect_args
+            self._client = self._create_client(host, port, settings)
+            self._connect_args = None
+        return self._client
+
     @staticmethod
     def _create_client(host: str, port: int, settings: Settings):
         return create_http_client(host, port, settings)
 
     def close(self) -> None:
-        self._client.close()
+        self._connect_args = None
+        if self._client is not None:
+            self._client.close()
 
     def is_healthy(self) -> bool:
-        return self._client.is_healthy()
+        return self._client is not None and self._client.is_healthy()
 
     @asynccontextmanager
     async def query_embedding_scope(self):
@@ -147,10 +167,11 @@ class ChromaDBAdapter:
         if resolved is None:
             return QueryResult(documents=[[]], metadatas=[[]], distances=[[]], ids=[[]])
         collection = resolved
+        client = self._ensure_client()
         query_embeddings = await self._embed_query(query_texts)
 
         def _query():
-            col = self._client.get_or_create_collection(
+            col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
                 metadata={"hnsw:space": self._distance_fn},
@@ -212,11 +233,12 @@ class ChromaDBAdapter:
 
         # The store has no text-only query: a vector is still required, and the
         # document predicate narrows the candidates it ranks.
+        client = self._ensure_client()
         query_embeddings = await self._embed_query([" ".join(terms)])
         where_document = self._document_predicate(terms)
 
         def _query():
-            col = self._client.get_or_create_collection(
+            col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
                 metadata={"hnsw:space": self._distance_fn},
@@ -266,9 +288,10 @@ class ChromaDBAdapter:
             raise ValueError(
                 "Precomputed embeddings are required when embedding_function=None"
             )
+        client = self._ensure_client()
 
         def _ingest():
-            col = self._client.get_or_create_collection(
+            col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
                 metadata={"hnsw:space": self._distance_fn},
@@ -288,9 +311,11 @@ class ChromaDBAdapter:
         await self._delete_physical_collection(collection)
 
     async def _delete_physical_collection(self, collection: str) -> None:
+        client = self._ensure_client()
+
         def _delete():
             try:
-                self._client.delete_collection(collection)
+                client.delete_collection(collection)
             except Exception as exc:
                 msg = str(exc).lower()
                 if "not found" in msg or "does not exist" in msg:
@@ -311,9 +336,10 @@ class ChromaDBAdapter:
         if resolved is None:
             return GetResult(ids=[], documents=[], metadatas=[])
         collection = resolved
+        client = self._ensure_client()
 
         def _get():
-            col = self._client.get_or_create_collection(
+            col = client.get_or_create_collection(
                 collection,
                 embedding_function=None,
                 metadata={"hnsw:space": self._distance_fn},
@@ -342,10 +368,11 @@ class ChromaDBAdapter:
         where: dict | None = None,
     ) -> None:
         collection = cast(str, resolve_collection(self, collection, write=True))
+        client = self._ensure_client()
 
         def _delete_items():
             try:
-                col = self._client.get_or_create_collection(
+                col = client.get_or_create_collection(
                     collection,
                     embedding_function=None,
                     metadata={"hnsw:space": self._distance_fn},

@@ -44,13 +44,16 @@ envelopes. Do not copy contributor keys into worker environment variables.
 
 | `PLUGIN_TYPE` | Command subject | Durable | Additional environment |
 | --- | --- | --- | --- |
-| `generic` | `alkemio.ai.invoke.generic.*` | `vc-engine-generic` | None; vector and embedding settings if its saved graph retrieves knowledge |
+| `generic` | `alkemio.ai.invoke.generic.*` | `vc-engine-generic` | Vector and embedding settings below only when contributors use a graph with a retrieve step |
 | `expert` | `alkemio.ai.invoke.expert.*` | `vc-engine-expert` | Vector and embedding settings below |
 | `guidance` | `alkemio.ai.invoke.guidance.*` | `vc-engine-guidance` | Vector and embedding settings below |
 | `openai-assistant` | `alkemio.ai.invoke.openai_assistant.*` | `vc-engine-openai-assistant` | Own OpenAI key comes from Core's admitted input |
-| `libra-flow` | `alkemio.ai.invoke.libra-flow.*` | `vc-engine-libra-flow` | Vector and embedding settings below |
 | `ingest-space` | `alkemio.ai.ingest.space.*` | `vc-engine-ingest-space` | Vector and embedding settings below; no GraphQL admin credentials |
 | `ingest-website` | `alkemio.ai.ingest.website.*` | `vc-engine-ingest-website` | Vector and embedding settings below; optional `PROCESS_PAGES_LIMIT` |
+
+The workshop is the graph in
+[`docs/prompt-graphs/workshop-design.json`](prompt-graphs/workshop-design.json)
+saved on a generic contributor.
 
 For every worker that ingests or retrieves, set `VECTOR_DB_HOST`,
 `VECTOR_DB_PORT` (default 8765), `EMBEDDINGS_API_KEY`, `EMBEDDINGS_ENDPOINT`, and
@@ -140,15 +143,15 @@ than changing personas. A manager must explicitly clear the retired identifier,
 save the intended instructions and model, and verify the migrated contributor.
 No account or stored configuration is automatically changed by the worker.
 
-For `libra-flow`, save the public
+For a workshop contributor, save the public
 [`prompt-graphs/workshop-design.json`](prompt-graphs/workshop-design.json) object
-as `config.prompt_graph` in Core. Core must serve it as `promptGraph` on every
-invocation, together with `bodyOfKnowledgeID` for the workshop knowledge.
-The deployed container does not read a local graph file. The unified graph
-runtime asks for missing workshop facts, then retrieves from
+as `config.prompt_graph` in Core on a `generic` contributor. Core must serve it
+as `promptGraph` on every invocation, together with `bodyOfKnowledgeID` for the
+workshop knowledge. The deployed container does not read a local graph file.
+The unified graph runtime asks for missing workshop facts, then retrieves from
 `{bodyOfKnowledgeID}-knowledge` to generate or refine the design. Later turns
-supply the preceding conversation and design through local history. A missing
-graph fails explicitly. There is no dependency on a legacy Libra service.
+supply the preceding conversation and design through local history. There is no
+dependency on a legacy Libra service.
 
 Query completions remain on `alkemio.ai.engine.completion` with the original
 invocation/message identifiers and response threading fields. A failed or empty

@@ -188,7 +188,7 @@ def test_real_bootstrap_delivery_failure_and_shutdown(monkeypatch, capsys, role)
 
 
 @pytest.mark.parametrize('role', [
-    'generic', 'expert', 'guidance', 'openai-assistant', 'libra-flow',
+    'generic', 'expert', 'guidance', 'openai-assistant',
     'ingest-space', 'ingest-website', 'synthetic-logger-name',
 ])
 def test_allowlist_ignores_arguments_extra_and_preexisting_library_sink(capsys, role):
