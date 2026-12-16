@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from enum import Enum
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from core.events.base import EventBase
 
@@ -39,6 +39,7 @@ class IngestWebsiteResult(EventBase):
     website-typed bodies of knowledge are URL-identified, not UUID-keyed.
     """
 
+    _failure_reason: str | None = PrivateAttr(default=None)
     body_of_knowledge_id: str = Field(default="", alias="bodyOfKnowledgeId")
     type: str = ""
     purpose: str = ""

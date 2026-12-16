@@ -42,6 +42,7 @@ from core.domain.query_rewrite import (
     rewrite_query,
     should_rewrite,
 )
+from core.failure_reason import knowledge_failure
 from core.ports.embeddings import EmbeddingError
 
 logger = logging.getLogger(__name__)
@@ -513,10 +514,18 @@ class ExpertPlugin:
             if self._reranker is not None
             else profile.n_results
         )
-        result = await self._hybrid_retriever(
-            self._knowledge_store, collection, query, self._hybrid_config,
-            n_results=pool_n, where=where,
-        )
+        try:
+            result = await self._hybrid_retriever(
+                self._knowledge_store, collection, query, self._hybrid_config,
+                n_results=pool_n, where=where,
+            )
+        except Exception as exc:
+            if not self._local_history:
+                raise
+            failure = knowledge_failure(exc)
+            if failure is exc:
+                raise
+            raise failure from exc
         result = self._maybe_rerank(query, result)
         docs, result = _filter_and_format(
             result, profile.score_threshold, hierarchy=hierarchy,

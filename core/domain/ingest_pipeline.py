@@ -93,3 +93,4 @@ class IngestResult:
     success: bool = True
     chunks_skipped: int = 0
     chunks_deleted: int = 0
+    failure_reason: str | None = None

@@ -17,6 +17,7 @@ from core.domain.pipeline.chunk_strategy import (
     resolve_strategy,
 )
 from core.domain.pipeline.engine import PipelineContext, StoreDeadlineExceeded
+from core.failure_reason import KnowledgeUnavailableError
 from core.domain.pipeline.prompts import (
     BOK_MAP_TEMPLATE,
     BOK_OVERVIEW_SYSTEM,
@@ -430,6 +431,7 @@ class ChunkStep:
                 context.errors.append(
                     f"ChunkStep: chunking failed for {doc.metadata.document_id}: {exc}"
                 )
+                context.record_failure(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +520,7 @@ class ChangeDetectionStep:
             context.errors.append(
                 f"ChangeDetectionStep: store read failed: {exc}"
             )
+            context.record_failure(KnowledgeUnavailableError(*exc.args))
             context.unchanged_chunk_hashes.clear()
             context.orphan_ids.clear()
             context.removed_document_ids.clear()
@@ -737,6 +740,7 @@ class DocumentSummaryStep:
                     f"DocumentSummaryStep: inline embedding failed for "
                     f"{doc_id} batch {i // self._embed_batch_size}: {exc}"
                 )
+                context.record_failure(KnowledgeUnavailableError(*exc.args))
 
     async def execute(self, context: PipelineContext) -> None:
         # Group chunks by document_id
@@ -1105,6 +1109,7 @@ class BodyOfKnowledgeSummaryStep:
             context.errors.append(
                 f"BodyOfKnowledgeSummaryStep: overview generation failed: {exc}"
             )
+            context.record_failure(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -1141,6 +1146,7 @@ class EmbedStep:
                 context.errors.append(
                     f"EmbedStep: embedding failed for batch {i // self._batch_size}: {exc}"
                 )
+                context.record_failure(KnowledgeUnavailableError(*exc.args))
 
 
 # ---------------------------------------------------------------------------
@@ -1243,6 +1249,7 @@ class StoreStep:
                 context.errors.append(
                     f"StoreStep: storage failed for batch {i // self._batch_size}: {exc}"
                 )
+                context.record_failure(KnowledgeUnavailableError(*exc.args))
 
 
 # ---------------------------------------------------------------------------
@@ -1283,6 +1290,7 @@ class OrphanCleanupStep:
                 context.errors.append(
                     f"OrphanCleanupStep: failed to delete orphan chunks: {exc}"
                 )
+                context.record_failure(KnowledgeUnavailableError(*exc.args))
 
         # Delete all chunks for removed documents (content + summary)
         for doc_id in context.removed_document_ids:
@@ -1303,6 +1311,7 @@ class OrphanCleanupStep:
                 context.errors.append(
                     f"OrphanCleanupStep: failed to delete chunks for removed document {doc_id}: {exc}"
                 )
+                context.record_failure(KnowledgeUnavailableError(*exc.args))
 
         context.chunks_deleted = deleted
         if deleted > 0:

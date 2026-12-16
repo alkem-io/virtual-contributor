@@ -73,7 +73,25 @@ because a shorter legacy crawl prunes the pages it no longer returns.
 With `MESSAGING_TRANSPORT=jetstream`, stdout contains JSON operational events:
 `timestamp`, a fixed `level`, and an allowlisted `event`. The optional
 `plugin_type` must be a known worker role; `correlation_id`, when supplied, must
-be a canonical lowercase UUID. No other record fields are serialized.
+be a canonical lowercase UUID. Failure events also carry `reason`, a single
+value from the closed vocabulary in `core/failure_reason.py`:
+
+| Reason | Meaning |
+| --- | --- |
+| `provider_auth` | The provider rejected the credential (HTTP 401 or 403). |
+| `provider_rate_limit` | The provider rate-limited the call (HTTP 429). |
+| `provider_error` | Any other provider 4xx/5xx or malformed/incomplete response. |
+| `timeout` | A provider, store or operation timed out. |
+| `configuration` | Missing key, an assistant id needing migration, a refused model id, or a missing required setting. |
+| `knowledge_unavailable` | No selected index, a retrieval or embedding failure, or a stale linked snapshot. |
+| `core_unavailable` | The admitted input could not be read from Core. |
+| `internal` | Everything else. |
+
+The reason is decided from the exception type and HTTP status only; no
+provider message, key, source text or history can influence it. A value outside
+the vocabulary is never serialized. Every `invocation_failed` event carries a
+reason, as do ingestion pipeline step failures and failed Core admission events.
+No other record fields are serialized.
 
 The central allowlist in `core/logging.py` covers startup, readiness, shutdown,
 admission and completion retries, index ownership and pipeline failures. Nested

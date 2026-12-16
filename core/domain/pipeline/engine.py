@@ -11,6 +11,7 @@ from opentelemetry.trace import SpanKind
 
 from core.domain.ingest_pipeline import Chunk, Document, IngestResult
 from core.domain.pipeline.chunk_strategy import is_content
+from core.failure_reason import classify_failure_reason
 from core.tracing import optional_span
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,12 @@ class PipelineContext:
     existing_store_document_ids: set[str] | None = None
     all_document_ids: set[str] = field(default_factory=set)
     raw_chunks_by_doc: dict[str, list[str]] = field(default_factory=dict)
+    failure_reason: str | None = None
+
+    def record_failure(self, exc: BaseException) -> None:
+        reason = classify_failure_reason(exc)
+        if self.failure_reason in (None, "internal"):
+            self.failure_reason = reason
 
 
 class IngestEngine:
@@ -143,6 +150,7 @@ class IngestEngine:
         global_unchanged_chunk_hashes: set[str] = set()
         global_errors: list[str] = []
         global_metrics: dict[str, StepMetrics] = {}
+        global_failure_reason: str | None = None
         global_raw_chunks_by_doc: dict[str, list[str]] = {}
         global_chunks_stored = 0
         global_chunks_skipped = 0
@@ -191,6 +199,8 @@ class IngestEngine:
             global_metrics.update(batch_ctx.metrics)
             global_chunks_stored += batch_ctx.chunks_stored
             global_chunks_skipped += batch_ctx.chunks_skipped
+            if global_failure_reason in (None, "internal") and batch_ctx.failure_reason:
+                global_failure_reason = batch_ctx.failure_reason
             if batch_ctx.change_detection_ran:
                 global_change_detection_ran = True
 
@@ -216,6 +226,7 @@ class IngestEngine:
             existing_store_document_ids=existing_store_document_ids,
             all_document_ids=all_document_ids,
             raw_chunks_by_doc=global_raw_chunks_by_doc,
+            failure_reason=global_failure_reason,
         )
 
         logger.info(
@@ -281,11 +292,19 @@ class IngestEngine:
                     await step.execute(context)
                 except StoreDeadlineExceeded as exc:
                     context.errors.append(f"{step.name}: {exc}")
-                    logger.exception("Step '%s' exceeded its storage deadline", step.name)
+                    context.record_failure(exc)
+                    logger.exception(
+                        "Step '%s' exceeded its storage deadline", step.name,
+                        extra={"reason": classify_failure_reason(exc)},
+                    )
                     terminal_deadline = True
                 except Exception as exc:
                     context.errors.append(f"{step.name}: {exc}")
-                    logger.exception("Step '%s' failed", step.name)
+                    context.record_failure(exc)
+                    logger.exception(
+                        "Step '%s' failed", step.name,
+                        extra={"reason": classify_failure_reason(exc)},
+                    )
                 finally:
                     if span is not None:
                         span.set_attribute("vc.step.items_in", items_before)
@@ -315,4 +334,8 @@ class IngestEngine:
             success=len(context.errors) == 0,
             chunks_skipped=context.chunks_skipped,
             chunks_deleted=context.chunks_deleted,
+            failure_reason=(
+                context.failure_reason
+                or ("internal" if context.errors else None)
+            ),
         )

@@ -16,8 +16,9 @@ from core.domain.pipeline import (
     OrphanCleanupStep,
     StoreStep,
 )
-from core.events.ingestion import CoreSpaceIngestion
 from core.domain.ingest_pipeline import Document, DocumentMetadata
+from core.events.ingestion import CoreSpaceIngestion
+from core.failure_reason import classify_failure_reason
 from core.events.ingest_space import (
     ErrorDetail,
     IngestBodyOfKnowledge,
@@ -138,7 +139,7 @@ class IngestSpacePlugin:
             )
             result = await engine.run(documents, collection_name)
 
-            return IngestBodyOfKnowledgeResult(
+            outcome = IngestBodyOfKnowledgeResult(
                 body_of_knowledge_id=bok_id,
                 type=event.type,
                 purpose=event.purpose,
@@ -146,10 +147,13 @@ class IngestSpacePlugin:
                 result="success" if result.success else "failure",
                 error=ErrorDetail(message="; ".join(result.errors)) if result.errors else None,
             )
+            if not result.success:
+                outcome._failure_reason = result.failure_reason or classify_failure_reason(None)
+            return outcome
 
         except Exception as exc:
             logger.exception("BoK ingestion failed: %s", exc)
-            return IngestBodyOfKnowledgeResult(
+            outcome = IngestBodyOfKnowledgeResult(
                 body_of_knowledge_id=event.body_of_knowledge_id,
                 type=event.type,
                 purpose=event.purpose,
@@ -157,3 +161,5 @@ class IngestSpacePlugin:
                 result="failure",
                 error=ErrorDetail(message=str(exc)),
             )
+            outcome._failure_reason = classify_failure_reason(exc)
+            return outcome

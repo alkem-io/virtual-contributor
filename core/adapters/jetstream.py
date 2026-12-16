@@ -28,6 +28,9 @@ from core.adapters.index_versions import (
 from core.events.input import Input
 from core.events.ingestion import CoreSpaceIngestion, CoreWebsiteBatchIngestion, CoreWebsiteIngestion
 from core.events.response import Response, Source
+from core.failure_reason import (
+    CoreUnavailableError, FAILURE_REASONS, IncompleteResponseError, classify_failure_reason,
+)
 
 logger = logging.getLogger(__name__)
 MAX_INGESTION_BYTES = 16 * 1024 * 1024
@@ -401,11 +404,12 @@ class JetStreamEngine:
         except (httpx.HTTPError, TimeoutError):
             require_ownership()
             attempt = message.metadata.num_delivered
+            reason = classify_failure_reason(CoreUnavailableError())
             if attempt < 5:
-                logger.warning("VC worker input unavailable")
+                logger.warning("VC worker input unavailable", extra={"reason": reason})
                 await message.nak(delay=2 ** attempt)
                 return
-            logger.warning("VC worker input retries exhausted")
+            logger.warning("VC worker input retries exhausted", extra={"reason": reason})
         except ValueError:
             logger.warning("Invalid VC worker input")
             if not self.ingestion:
@@ -414,25 +418,42 @@ class JetStreamEngine:
                 return
 
         completion = {"v": 1, "invocation_id": str(invocation), source_key: str(source)}
+        failure_reason = classify_failure_reason(None)
         try:
             if event is None:
                 completion["failed"] = True
+                failure_reason = classify_failure_reason(CoreUnavailableError())
             else:
                 require_ownership()
                 result = await self._handle_versioned(event, message, handle, require_ownership)
                 if self.ingestion:
-                    completion["failed"] = result.result != "success"
+                    failed = result.result != "success"
+                    completion["failed"] = failed
+                    if failed:
+                        stored = getattr(result, "_failure_reason", None)
+                        failure_reason = (
+                            stored if type(stored) is str and stored in FAILURE_REASONS
+                            else classify_failure_reason(None)
+                        )
                 else:
+                    failed = not (result.result or "").strip()
                     completion.update(
                         body=_query_body(result, self.plugin_type), external_ref=result.thread_id,
-                        failed=not (result.result or "").strip(),
+                        failed=failed,
                     )
+                    if failed:
+                        failure_reason = classify_failure_reason(IncompleteResponseError())
                 if completion.get("failed"):
-                    logger.warning("VC engine result failed", extra={"correlation_id": str(invocation)})
-        except ObsoleteCommand:
+                    logger.warning("VC engine result failed", extra={
+                        "correlation_id": str(invocation), "reason": failure_reason,
+                    })
+        except ObsoleteCommand as exc:
             # Core admitted this job, even though a later job fenced its source.
             completion["failed"] = True
-            logger.warning("VC engine result failed", extra={"correlation_id": str(invocation)})
+            logger.warning("VC engine result failed", extra={
+                "correlation_id": str(invocation),
+                "reason": classify_failure_reason(exc),
+            })
         except Superseded:
             # A newer attempt of this same message owns its acknowledgement.
             logger.warning("VC index delivery superseded")
@@ -443,7 +464,10 @@ class JetStreamEngine:
             await message.nak(delay=2)
             return
         except Exception as exc:
-            logger.warning("VC engine invocation failed: %s", type(exc).__name__)
+            logger.warning(
+                "VC engine invocation failed: %s", type(exc).__name__,
+                extra={"reason": classify_failure_reason(exc)},
+            )
             completion["failed"] = True
 
         assert self.connection is not None

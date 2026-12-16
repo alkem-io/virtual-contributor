@@ -17,6 +17,7 @@ from core.adapters.index_versions import IndexVersions
 from core.adapters.jetstream import JetStreamEngine
 from core.config import BaseConfig
 from core.domain.pipeline.engine import IngestEngine
+from core.failure_reason import FAILURE_REASONS
 from core.logging import setup_logging
 from core.ports.embeddings import EmbeddingsPort
 from core.ports.knowledge_store import KnowledgeStorePort
@@ -74,7 +75,11 @@ def output_events(capsys):
     assert 'exception' not in captured.out.lower()
     events = [json.loads(line) for line in captured.out.splitlines()]
     assert events
-    assert all(set(event) <= {'timestamp', 'level', 'event', 'plugin_type', 'correlation_id'} for event in events)
+    assert all(
+        set(event) <= {'timestamp', 'level', 'event', 'plugin_type', 'correlation_id', 'reason'}
+        for event in events
+    )
+    assert all(event.get('reason', 'internal') in FAILURE_REASONS for event in events)
     return events
 
 
@@ -173,9 +178,13 @@ def test_real_bootstrap_delivery_failure_and_shutdown(monkeypatch, capsys, role)
     monkeypatch.setattr(JetStreamEngine, 'start', start)
     main.main()
     assert len(completions) == 1 and completions[0]['failed'] is True
-    categories = {event['event'] for event in output_events(capsys)}
+    events = output_events(capsys)
+    categories = {event['event'] for event in events}
     assert {'worker_starting', 'worker_ready', 'worker_stopping', 'worker_stopped'} <= categories
-    assert 'invocation_failed' in categories
+    failed = [event for event in events if event['event'] == 'invocation_failed']
+    assert failed and failed[-1]['reason'] == (
+        'knowledge_unavailable' if role == 'ingest-space' else 'internal'
+    )
 
 
 @pytest.mark.parametrize('role', [
@@ -193,7 +202,10 @@ def test_allowlist_ignores_arguments_extra_and_preexisting_library_sink(capsys, 
             raise AssertionError('record arguments must not be evaluated')
 
     correlation = str(uuid4())
-    nested.warning('plain synthetic-source-text', extra={'correlation_id': correlation})
+    nested.warning(
+        'plain synthetic-source-text',
+        extra={'correlation_id': correlation, 'reason': MARKERS[0]},
+    )
     nested.error('bad formatting %d %d', Unprintable())
     nested.error(Unprintable(), extra={'plugin_type': MARKERS[0], 'correlation_id': MARKERS[4]})
     nested.log(45, 'synthetic-provider-diagnostic')
@@ -202,6 +214,7 @@ def test_allowlist_ignores_arguments_extra_and_preexisting_library_sink(capsys, 
     expected_role = None if role == 'synthetic-logger-name' else role
     assert all(event.get('plugin_type') == expected_role for event in events)
     assert all('correlation_id' not in event for event in events[1:])
+    assert all('reason' not in event for event in events)
     assert [event['event'] for event in events] == ['diagnostic_warning', *['diagnostic_failure'] * 3]
 
 

@@ -8,6 +8,7 @@ from core.domain.retrieval_filters import FACTUAL_WHERE
 from core.events.input import Input
 from core.events.response import Response
 from core.ports.knowledge_store import KnowledgeStorePort
+from core.failure_reason import knowledge_failure
 from core.ports.llm import LLMPort
 from plugins.generic.prompts import condenser_system_prompt
 from core.domain.query_rewrite import (
@@ -216,9 +217,17 @@ class GenericPlugin:
                 )
 
             async def _retrieve(collection: str, query: str, n_results: int) -> list[str]:
-                result = await store.query(
-                    collection_name, [query], n_results=n_results, where=FACTUAL_WHERE,
-                )
+                try:
+                    result = await store.query(
+                        collection_name, [query], n_results=n_results, where=FACTUAL_WHERE,
+                    )
+                except Exception as exc:
+                    if not self._local_history:
+                        raise
+                    failure = knowledge_failure(exc)
+                    if failure is exc:
+                        raise
+                    raise failure from exc
                 return result.documents[0] if result.documents else []
 
             retriever = _retrieve

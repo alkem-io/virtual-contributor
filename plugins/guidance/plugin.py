@@ -23,6 +23,7 @@ from core.domain import hybrid_retrieval
 from core.events.input import Input
 from core.events.response import Response, Source
 from core.domain.retrieval_filters import FACTUAL_WHERE
+from core.failure_reason import knowledge_failure
 from core.ports.llm import LLMPort
 from core.domain.faithfulness import safe_reason as _safe_reason
 from core.ports.faithfulness import FaithfulnessValidatorPort
@@ -322,9 +323,12 @@ class GuidancePlugin:
                                 score=score,
                             )
                             entries.append((i, doc, source, metadata))
-            except Exception:
+            except Exception as exc:
                 if self._local_history:
-                    raise
+                    failure = knowledge_failure(exc)
+                    if failure is exc:
+                        raise
+                    raise failure from exc
                 logger.warning("Failed to query collection %s", collection)
             return entries
 

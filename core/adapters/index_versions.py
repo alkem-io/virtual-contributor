@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core.events.ingestion import CoreSpaceIngestion, CoreWebsiteBatchIngestion
 from core.events.input import Input
+from core.failure_reason import KnowledgeUnavailableError
 
 logger = logging.getLogger(__name__)
 BUCKET = 'VC_INDEX_VERSIONS'
@@ -119,7 +120,7 @@ def resolve_collection(store: Any, logical: str, *, write: bool = False) -> str 
     if time.monotonic() >= scope.deadline:
         raise TimeoutError('knowledge scope expired')
     if logical not in scope.names or (write and not scope.writable):
-        raise ValueError('knowledge source outside invocation scope')
+        raise KnowledgeUnavailableError('knowledge source outside invocation scope')
     return scope.names[logical]
 
 
@@ -152,22 +153,22 @@ class IndexVersions:
             return SourceState(), 0
         state = SourceState.model_validate_json(entry.value)
         if state.model_fields_set != set(SourceState.model_fields):
-            raise ValueError('incomplete index metadata')
+            raise KnowledgeUnavailableError('incomplete index metadata')
         if state.active is None and state.knowledge_revision is not None:
-            raise ValueError('revision without published generation')
+            raise KnowledgeUnavailableError('revision without published generation')
         if any(n < 0 for n in state.order):
-            raise ValueError('invalid index order')
+            raise KnowledgeUnavailableError('invalid index order')
         for generation in [state.owner, state.active, *(r.generation for r in state.readers.values())]:
             if generation is None:
                 continue
             match = COLLECTION.fullmatch(generation)
             if match is None or 's.' + match[1] != key or [int(match[2]), int(match[3])] > state.order:
-                raise ValueError('invalid index generation')
+                raise KnowledgeUnavailableError('invalid index generation')
         if state.owner:
             match = COLLECTION.fullmatch(state.owner)
             assert match is not None
             if [int(match[2]), int(match[3])] != state.order:
-                raise ValueError('invalid index owner')
+                raise KnowledgeUnavailableError('invalid index owner')
         return state, entry.revision
 
     async def _save(self, key: str, state: SourceState, revision: int) -> None:
@@ -269,10 +270,10 @@ class IndexVersions:
                     names.update(generation_names(members, state.active))
                     if state.active is None:
                         if knowledge_revision is not None:
-                            raise ValueError('knowledge revision without published generation')
+                            raise KnowledgeUnavailableError('knowledge revision without published generation')
                         break
                     if state.knowledge_revision != knowledge_revision:
-                        raise ValueError('knowledge revision mismatch')
+                        raise KnowledgeUnavailableError('knowledge revision mismatch')
                     state.readers[reader] = Reader(generation=state.active, expires=time.time() + timeout + LEASE_GRACE)
                     try:
                         await self._save(key, state, revision)

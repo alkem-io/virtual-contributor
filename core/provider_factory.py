@@ -7,6 +7,7 @@ from typing import Any
 
 from core.adapters.langchain_llm import LangChainLLMAdapter
 from core.config import BaseConfig, LLMProvider
+from core.failure_reason import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ def phoenix_openai_model(model: str | None) -> str:
     """Resolve Phoenix's provider default and reject legacy enum labels."""
     model = model or "gpt-5.4-mini"
     if not model.startswith("ft:") and ("_" in model or model != model.lower()):
-        raise ValueError("OpenAI model must be a provider API identifier")
+        raise ConfigurationError("OpenAI model must be a provider API identifier")
     return model
 
 

@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 
 from core.config import JETSTREAM_ROLES
+from core.failure_reason import FAILURE_REASONS
 
 
 class JSONFormatter(logging.Formatter):
@@ -88,6 +89,9 @@ class JetStreamFormatter(logging.Formatter):
             r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", correlation,
         ):
             entry["correlation_id"] = correlation
+        reason = getattr(record, "reason", None)
+        if type(reason) is str and reason in FAILURE_REASONS:
+            entry["reason"] = reason
         return json.dumps(entry)
 
 

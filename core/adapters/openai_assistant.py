@@ -10,6 +10,7 @@ from openai import AsyncOpenAI
 from openai.types.responses import ResponseInputParam
 
 from core.events.input import Input
+from core.failure_reason import ConfigurationError
 from core.provider_factory import phoenix_openai_model
 
 logger = logging.getLogger(__name__)
@@ -28,9 +29,9 @@ class OpenAIAssistantAdapter:
     async def respond(self, event: Input) -> str:
         external = event.external_config
         if external is None or not external.api_key:
-            raise ValueError("Missing API key in externalConfig")
+            raise ConfigurationError("Missing API key in externalConfig")
         if external.assistant_id:
-            raise ValueError("Assistant migration required: explicitly clear assistantId and save instructions")
+            raise ConfigurationError("Assistant migration required: explicitly clear assistantId and save instructions")
         model = phoenix_openai_model(external.model)
         messages: ResponseInputParam = [
             {"role": "user" if h.role == "human" else "assistant", "content": h.content}

@@ -19,6 +19,7 @@ from core.domain.pipeline import (
 )
 from core.events.ingestion import CoreWebsiteIngestion
 from core.events.ingest_website import IngestWebsite, IngestWebsiteResult, IngestionResult
+from core.failure_reason import classify_failure_reason
 from core.ports.embeddings import EmbeddingsPort
 from core.ports.knowledge_store import KnowledgeStorePort
 from core.ports.llm import LLMPort
@@ -156,20 +157,25 @@ class IngestWebsitePlugin:
             )
             result = await engine.run(documents, collection_name)
 
-            return IngestWebsiteResult(
+            outcome = IngestWebsiteResult(
                 type=event.type,
                 purpose=event.purpose,
                 persona_id=event.persona_id,
                 result=IngestionResult.SUCCESS if result.success else IngestionResult.FAILURE,
                 error="; ".join(result.errors) if result.errors else "",
             )
+            if not result.success:
+                outcome._failure_reason = result.failure_reason or classify_failure_reason(None)
+            return outcome
 
         except Exception as exc:
             logger.exception("Website ingestion failed: %s", exc)
-            return IngestWebsiteResult(
+            outcome = IngestWebsiteResult(
                 type=event.type,
                 purpose=event.purpose,
                 persona_id=event.persona_id,
                 result=IngestionResult.FAILURE,
                 error=str(exc),
             )
+            outcome._failure_reason = classify_failure_reason(exc)
+            return outcome
