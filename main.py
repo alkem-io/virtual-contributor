@@ -386,7 +386,9 @@ def _inject_plugin_config(
         deps["chunk_size"] = config.chunk_size
     if "chunk_overlap" in sig.parameters:
         deps["chunk_overlap"] = config.chunk_overlap
-    if "process_pages_limit" in sig.parameters:
+    # RabbitMQ never applied this setting and prunes pages a shorter crawl no
+    # longer returns; only the Phoenix crawl fails when it is incomplete.
+    if "process_pages_limit" in sig.parameters and config.messaging_transport == "jetstream":
         deps["process_pages_limit"] = getattr(config, "process_pages_limit", 20)
     if "summary_length" in sig.parameters:
         deps["summary_length"] = config.summary_length

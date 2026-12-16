@@ -525,6 +525,24 @@ class TestIngestWebsitePlugin:
             knowledge_store=MockKnowledgeStorePort(),
         )
 
+    @pytest.mark.parametrize(("transport", "expected"), [("rabbitmq", 20), ("jetstream", 1)])
+    def test_configured_page_limit_reaches_only_the_phoenix_crawl(self, transport, expected):
+        """A shorter legacy crawl would prune the pages it stopped returning."""
+        from core.config import IngestWebsiteConfig
+        from main import _inject_plugin_config
+
+        config = IngestWebsiteConfig(
+            plugin_type="ingest-website", llm_api_key="key", process_pages_limit=1,
+            messaging_transport=transport,
+            nats_url="nats://test", core_internal_url="http://core.test",
+        )
+        deps: dict = {
+            "llm": MockLLMPort(), "embeddings": MockEmbeddingsPort(),
+            "knowledge_store": MockKnowledgeStorePort(),
+        }
+        _inject_plugin_config(deps, IngestWebsitePlugin, config, None, None)
+        assert IngestWebsitePlugin(**deps)._page_limit == expected
+
     async def test_pipeline_composition(self, plugin):
         """Verify IngestEngine is used with incremental dedup (no delete_collection)."""
         event = make_ingest_website()

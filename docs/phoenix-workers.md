@@ -65,6 +65,8 @@ are 2000/400. Summary and BoK LLM overrides retain their documented
 `SUMMARIZE_LLM_*` and `BOK_LLM_*` environment names. `PROCESS_PAGES_LIMIT` defaults
 to 20 and must be positive: an incomplete website crawl fails without pruning.
 Set an appropriate bounded limit before an operator refreshes a larger site.
+The RabbitMQ website worker keeps its fixed 20 pages whatever this is set to,
+because a shorter legacy crawl prunes the pages it no longer returns.
 
 ## Worker diagnostics
 

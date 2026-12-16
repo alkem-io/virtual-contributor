@@ -54,7 +54,7 @@ flowchart TD
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl |
+| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl (JetStream only; the RabbitMQ worker always crawls 20) |
 | `CHUNK_SIZE` | `2000` | Characters per chunk |
 | `CHUNK_OVERLAP` | `400` | Overlap between chunks |
 | `BATCH_SIZE` | `20` | Embedding batch size |

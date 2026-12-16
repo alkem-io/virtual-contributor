@@ -484,7 +484,7 @@ verdict, not for fetching it.
 | `BATCH_SIZE` | `20` | Embedding batch size |
 | `SUMMARY_LENGTH` | `2500` | Max summary length |
 | `SUMMARY_CHUNK_THRESHOLD` | `4` | Minimum chunks to trigger summarization |
-| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl (ingest-website) |
+| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl (ingest-website on JetStream; the RabbitMQ worker always crawls 20) |
 
 ### Backward Compatibility
 
