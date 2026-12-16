@@ -121,6 +121,17 @@ async def crawl(
             redirect_policy=lambda target: _is_same_domain(base_url, target),
         )
         if result.body is None:
+            if (
+                require_complete
+                and not is_first_request
+                and result.status_code in (404, 410)
+            ):
+                logger.warning(
+                    "Skipping missing page %s: HTTP %s",
+                    normalized,
+                    result.status_code,
+                )
+                continue
             if require_complete:
                 raise CrawlError("Website snapshot contains an unread page")
             if is_first_request and result.reason is RefusalCategory.TRANSPORT and result.status_code is None:

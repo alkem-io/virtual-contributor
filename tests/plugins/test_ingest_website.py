@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -297,6 +298,86 @@ class TestCrawlFunction:
             "https://example.org/about",
             "https://www.example.org/contact",
         ]
+
+    @pytest.mark.parametrize("status", [404, 410])
+    async def test_strict_crawl_skips_a_linked_page_that_is_missing(
+        self,
+        status: int,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        pages = {
+            "https://example.com/": _html_page(
+                "Home", "Home page", ["https://example.com/missing", "https://example.com/about"]
+            ),
+            "https://example.com/about": _html_page("About", "About page"),
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            if url == "https://example.com/missing":
+                return httpx.Response(
+                    status,
+                    headers={"content-type": "text/html"},
+                    text="<html><body>missing-page-body-marker</body></html>",
+                )
+            return _mock_response(pages.get(url, "<html></html>"))
+
+        with caplog.at_level(logging.WARNING, logger="plugins.ingest_website.crawler"):
+            with self._patch_transport(handler):
+                results = await crawl("https://example.com", page_limit=10, require_complete=True)
+
+        assert [page["url"] for page in results] == [
+            "https://example.com/",
+            "https://example.com/about",
+        ]
+        assert any(
+            record.levelno == logging.WARNING and "https://example.com/missing" in record.getMessage()
+            for record in caplog.records
+        )
+        assert "missing-page-body-marker" not in caplog.text
+
+    async def test_strict_crawl_raises_when_the_base_url_answers_404(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                404,
+                headers={"content-type": "text/html"},
+                text="<html><body>Not found</body></html>",
+            )
+
+        with self._patch_transport(handler):
+            with pytest.raises(CrawlError, match="unread page"):
+                await crawl("https://example.com", page_limit=5, require_complete=True)
+
+    @pytest.mark.parametrize("status", [403, 500])
+    async def test_strict_crawl_raises_when_a_linked_page_answers_an_error(self, status: int):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            if url == "https://example.com/":
+                return _mock_response(
+                    _html_page("Home", "Home page", ["https://example.com/failing"])
+                )
+            return httpx.Response(
+                status,
+                headers={"content-type": "text/html"},
+                text="<html><body>Error</body></html>",
+            )
+
+        with self._patch_transport(handler):
+            with pytest.raises(CrawlError, match="unread page"):
+                await crawl("https://example.com", page_limit=5, require_complete=True)
+
+    async def test_strict_crawl_raises_when_a_linked_page_has_a_transport_error(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = _logical_url(request)
+            if url == "https://example.com/":
+                return _mock_response(
+                    _html_page("Home", "Home page", ["https://example.com/unreachable"])
+                )
+            raise httpx.ConnectError("Connection refused")
+
+        with self._patch_transport(handler):
+            with pytest.raises(CrawlError, match="unread page"):
+                await crawl("https://example.com", page_limit=5, require_complete=True)
 
     async def test_redirect_to_private_address_is_refused_before_the_crawler_requests_it(
         self,
