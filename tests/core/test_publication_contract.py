@@ -46,7 +46,8 @@ def test_revision_required_only_for_linked_snapshot():
         CoreSpaceIngestion.model_validate(owned | {'knowledgeRevision': REVISION})
     event = Input.model_validate(admitted('expert') | {'knowledgeRevision': REVISION})
     assert REVISION not in repr(event)
-    assert 'knowledgeRevision' not in event.model_dump()
+    assert 'knowledge_revision' not in event.model_dump()
+    assert 'knowledgeRevision' not in event.model_dump(by_alias=True)
 
 
 async def query(versions, body, handler):
@@ -194,7 +195,9 @@ async def test_guidance_group_is_atomic_distinct_and_reader_protected(monkeypatc
     await deliver(worker, message, data, plugin.handle)
     assert json.loads(worker.connection.jetstream.return_value.publish.call_args.args[1])['failed']
     assert json.loads(next(iter(kv.entries.values())).value)['active'] == old
-    await query(versions, admitted('guidance'), read_answer)
+    answered = len(llm.calls)
+    assert not (await query(versions, admitted('guidance'), read_answer))['failed']
+    assert len(llm.calls) > answered
     assert 'failed content' not in str(llm.calls[-1])
     assert all(f'old content for {url}' in str(llm.calls[-1]) for url in URLS)
     phase = 'new'
@@ -209,7 +212,8 @@ async def test_guidance_group_is_atomic_distinct_and_reader_protected(monkeypatc
         for logical in GUIDANCE_SOURCES:
             assert 'old content' in str((await store.get(logical)).documents)
         return Response(result='old pinned answer')
-    await query(versions, admitted('guidance'), overlapping)
+    # A handler assertion that fails only fails the completion, so check it.
+    assert not (await query(versions, admitted('guidance'), overlapping))['failed']
     await versions.cleanup(store)
     assert physical.isdisjoint(rows)
     assert not json.loads(next(iter(kv.entries.values())).value)['readers']
@@ -218,7 +222,7 @@ async def test_guidance_group_is_atomic_distinct_and_reader_protected(monkeypatc
         assert 'new content' in str((await store.get(GUIDANCE_SOURCES[1])).documents)
         assert (await store.get(GUIDANCE_SOURCES[2])).documents == []
         return Response(result='new answer')
-    await query(versions, admitted('guidance'), current)
+    assert not (await query(versions, admitted('guidance'), current))['failed']
     assert worker.connection.jetstream.return_value.publish.await_count == 3
     # Only the actual group's exact site suffixes authorize group cleanup.
     active = json.loads(next(iter(kv.entries.values())).value)['active']

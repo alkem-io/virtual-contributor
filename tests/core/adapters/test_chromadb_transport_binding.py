@@ -270,7 +270,8 @@ async def test_real_builtin_http_write_respects_transport_boundary(monkeypatch, 
         await asyncio.to_thread(peer.shutdown)
         peer.server_close()
         await asyncio.to_thread(serving.join, 1)
-    assert settled.is_set()
+    # Closing the server does not join its daemon request threads.
+    assert await asyncio.to_thread(settled.wait, 3), 'peer never finished the accepted write'
     assert len(accepted_writes) == 1, 'client timeout cannot undo a server-accepted write'
     if transport == 'rabbitmq':
         assert task.result() is None

@@ -390,20 +390,24 @@ async def test_phoenix_closes_owned_chroma_after_plugin_and_intake(monkeypatch, 
 
 async def test_phoenix_constructor_yields_loop_and_closes_after_cancelled_startup(monkeypatch):
     import threading
-    import time
     from core.adapters.chromadb import ChromaDBAdapter
     from core.config import BaseConfig
     from tests.core.test_jetstream_ownership import until
 
-    entered, release = threading.Event(), threading.Event()
+    # The waits are watchdogs. The constructor outlasts them, so cancellation
+    # that waited for construction would time out instead of passing.
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
     client = Mock()
     constructor_threads = []
 
     def construct(*_args):
         constructor_threads.append(threading.get_ident())
         entered.set()
-        assert release.wait(1), 'constructor was never released'
-        return client
+        try:
+            assert release.wait(30), 'constructor was never released'
+            return client
+        finally:
+            returned.set()
 
     def wire(_config, container, *_args):
         store = ChromaDBAdapter('chroma.test')
@@ -414,17 +418,15 @@ async def test_phoenix_constructor_yields_loop_and_closes_after_cancelled_startu
     monkeypatch.setattr(main, '_create_adapters', wire)
     config = BaseConfig(plugin_type='generic', messaging_transport='jetstream', llm_api_key='test',
                         nats_url='nats://test', core_internal_url='http://core.test')
-    started = time.monotonic()
     runner = asyncio.create_task(main._run(config))
     try:
-        assert await asyncio.to_thread(entered.wait, .5)
-        assert time.monotonic() - started < .5
+        assert await asyncio.to_thread(entered.wait, 10)
         assert len(constructor_threads) == 1
         assert constructor_threads[0] != threading.get_ident()
         runner.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(runner, .2)
-        assert not release.is_set()
+            await asyncio.wait_for(runner, 10)
+        assert not returned.is_set()
     finally:
         release.set()
         if not runner.done():
