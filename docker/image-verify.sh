@@ -7,9 +7,12 @@
 #      runtime python3 major.minor are both 3.13 and identical.
 #   3. Native-extension import gate: every module derived by
 #      docker/native-imports.py from poetry.lock imports cleanly.
-#   4. Six-plugin start matrix: expert, generic, guidance, openai-assistant,
-#      ingest_website, ingest_space each start against a live RabbitMQ (+
-#      ChromaDB) and answer /healthz 200 + /readyz 200.
+#   4. Legacy six-plugin start matrix: expert, generic, guidance,
+#      openai-assistant, ingest_website, ingest_space each start on the legacy
+#      RabbitMQ transport (MESSAGING_TRANSPORT=rabbitmq) against a live RabbitMQ
+#      (+ ChromaDB) and answer /healthz 200 + /readyz 200. The JetStream roles'
+#      start, shutdown and refusal of the retired role are verified by the
+#      cross-service image check in the workspace specification.
 #   5. Evidence: emits IMAGE_DIGEST=/IMAGE_SIZE_BYTES= lines and enforces the
 #      SC-001 size-reduction floor (>= 40% vs. baseline; the baseline is
 #      pulled if not already present locally — never skipped).
@@ -130,7 +133,8 @@ RABBITMQ_READY=0
 RABBITMQ_RESTARTS=0
 MAX_RABBITMQ_RESTARTS=3
 for _ in $(seq 1 90); do
-  if docker exec "$RABBITMQ_NAME" rabbitmq-diagnostics -q ping >/dev/null 2>&1; then
+  # The Erlang node can answer ping before the worker's AMQP listener is up.
+  if docker exec "$RABBITMQ_NAME" rabbitmq-diagnostics -q check_protocol_listener amqp >/dev/null 2>&1; then
     RABBITMQ_READY=1
     break
   fi
@@ -156,6 +160,7 @@ for plugin in "${PLUGIN_TYPES[@]}"; do
   cname="vc-verify-${plugin//_/-}-${RUN_ID}"
   env_args=(
     -e "PLUGIN_TYPE=${plugin}"
+    -e "MESSAGING_TRANSPORT=rabbitmq"
     -e "RABBITMQ_HOST=${RABBITMQ_NAME}"
     -e "RABBITMQ_USER=alkemio-admin"
     -e "RABBITMQ_PASSWORD=alkemio!"

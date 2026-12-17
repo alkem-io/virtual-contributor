@@ -186,6 +186,7 @@ _BEHAVIOR_FIELDS = (
     "query_rewrite_max_history_chars", "query_rewrite_max_utf8_bytes",
 )
 _PLUMBING_FIELDS = (
+    "messaging_transport", "nats_url", "core_internal_url", "pipeline_timeout", "health_port",
     "llm_api_key", "llm_base_url", "embeddings_api_key", "embeddings_endpoint",
     "vector_db_host", "vector_db_port", "vector_db_credentials", "tracing_enabled",
 )

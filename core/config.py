@@ -25,6 +25,16 @@ class LLMProvider(str, Enum):
 # fails at startup rather than during a multi-hour ingest run.
 MAX_CHUNK_SIZE = 100_000
 
+JETSTREAM_ROLES = frozenset({
+    "generic", "expert", "guidance", "openai-assistant",
+    "ingest-space", "ingest-website",
+})
+
+_LEGACY_TRANSPORT_HELP = (
+    "Set NATS_URL and CORE_INTERNAL_URL to run JetStream, "
+    "or set MESSAGING_TRANSPORT=rabbitmq to run the legacy transport."
+)
+
 
 class BaseConfig(BaseSettings):
     """Shared configuration consumed by every plugin.
@@ -38,7 +48,7 @@ class BaseConfig(BaseSettings):
     plugin_type: str = ""
     log_level: str = "INFO"
 
-    messaging_transport: Literal["rabbitmq", "jetstream"] = "rabbitmq"
+    messaging_transport: Literal["rabbitmq", "jetstream"] = "jetstream"
     nats_url: str | None = None
     core_internal_url: str | None = None
 
@@ -93,13 +103,27 @@ class BaseConfig(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
+        if self.plugin_type == "libra-flow":
+            raise ValueError(
+                "Unsupported PLUGIN_TYPE 'libra-flow': the workshop flow runs on "
+                "the generic role with a saved prompt graph."
+            )
         if self.messaging_transport == "jetstream":
-            if self.plugin_type.lower() != "generic":
-                raise ValueError("MESSAGING_TRANSPORT=jetstream requires PLUGIN_TYPE=generic")
+            if self.plugin_type not in JETSTREAM_ROLES:
+                raise ValueError(
+                    f"Unsupported PLUGIN_TYPE '{self.plugin_type}' for MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
             if not self.nats_url or not self.nats_url.strip():
-                raise ValueError("NATS_URL is required when MESSAGING_TRANSPORT=jetstream")
+                raise ValueError(
+                    "NATS_URL is required when MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
             if not self.core_internal_url or not self.core_internal_url.strip():
-                raise ValueError("CORE_INTERNAL_URL is required when MESSAGING_TRANSPORT=jetstream")
+                raise ValueError(
+                    "CORE_INTERNAL_URL is required when MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
 
         # Backward compatibility: fall back to legacy Mistral env vars
         if self.llm_provider == LLMProvider.mistral:
@@ -659,7 +683,7 @@ class IngestSpaceConfig(BaseConfig):
 class IngestWebsiteConfig(BaseConfig):
     """Configuration for the ingest-website plugin."""
 
-    process_pages_limit: int = 20
+    process_pages_limit: int = Field(default=20, ge=1)
 
 
 class OpenAIAssistantConfig(BaseConfig):

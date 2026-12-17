@@ -7,7 +7,7 @@ from core.domain.faithfulness import ContextSufficiencyValidator
 
 
 def _config(**overrides: object) -> BaseConfig:
-    return BaseConfig(llm_api_key="test-key", **overrides)  # type: ignore[arg-type]
+    return BaseConfig(llm_api_key="test-key", messaging_transport="rabbitmq", **overrides)  # type: ignore[arg-type]
 
 
 class TestDefault:

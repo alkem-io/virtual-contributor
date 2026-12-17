@@ -2,8 +2,8 @@
 
 This directory documents the JSON shape `core/domain/prompt_graph.py`
 accepts on `Input.promptGraph`, and ships one worked example:
-`workshop-design.json`, which reproduces the libra-flow workshop-design flow
-purely as configuration on the `generic` engine.
+`workshop-design.json`, which implements the workshop-design flow purely as
+configuration on the `generic` engine.
 
 The `expert` engine already executed a caller-supplied `promptGraph` before
 this feature existed; everything below is additive on top of that. `generic`
@@ -285,7 +285,7 @@ loudly at compile time, per the table above. See `docker-compose.yaml`'s
 
 ## Workshop flow walkthrough
 
-`workshop-design.json` reproduces libra-flow's behaviour:
+`workshop-design.json` implements the workshop-design flow:
 
 ```text
 START → check_input ──(complete=false)──→ ask [echo question] → END
@@ -321,4 +321,16 @@ START → check_input ──(complete=false)──→ ask [echo question] → EN
 Every node type, edge form, and behaviour in this walkthrough is backed by a
 named passing test in `tests/core/domain/test_prompt_graph_conditional.py`,
 `tests/core/domain/test_prompt_graph_typed_nodes.py`, and
+`tests/plugins/test_workshop_payload.py`.
+
+
+## Phoenix workshop on the generic worker
+
+The workshop is the graph in `workshop-design.json` saved on a generic
+contributor. Select `PLUGIN_TYPE=generic` with the JetStream settings in the
+[worker guide](../phoenix-workers.md). Save `workshop-design.json` as
+`config.prompt_graph` in Core and link the intended workshop knowledge source.
+Core supplies `promptGraph`, `bodyOfKnowledgeID` and local `history` on every
+invocation. The container runs the unified graph implementation and never loads
+a local graph file. Multi-turn execution and retrieval are covered by
 `tests/plugins/test_workshop_payload.py`.

@@ -116,7 +116,7 @@ async def _run_evaluation(
     # Initialize pipeline
     # The explicit CLI selection wins over blank, generic, or conflicting env.
     plugin_type = plugin_type.lower().replace("-", "_")
-    config = BaseConfig(plugin_type=plugin_type)
+    config = BaseConfig(plugin_type=plugin_type, messaging_transport="rabbitmq")
     invoker = PipelineInvoker(
         plugin_type=plugin_type,
         config=config,

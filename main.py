@@ -15,7 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings
 
-from core.config import BaseConfig, IngestSpaceConfig, LLMProvider
+from core.config import BaseConfig, IngestSpaceConfig, IngestWebsiteConfig, LLMProvider
 from core.container import Container
 from core.domain.rerank import LexicalReranker
 from core.domain.rule_classifier import RuleQueryClassifier
@@ -290,7 +290,7 @@ def _log_config(config: BaseConfig, plugin_class: type | None = None) -> None:
 
 
 class _PluginTypeProbe(BaseSettings):
-    """Reads only PLUGIN_TYPE, with the same env/.env binding as BaseConfig.
+    """Read plugin and transport with the same env/.env binding as BaseConfig.
 
     Deliberately field-minimal: constructing a full BaseConfig to learn the
     plugin type would validate the ingest-space environment against the
@@ -303,6 +303,7 @@ class _PluginTypeProbe(BaseSettings):
     model_config = BaseConfig.model_config
 
     plugin_type: str = ""
+    messaging_transport: str = "jetstream"
 
 
 def _load_config() -> BaseConfig:
@@ -320,6 +321,8 @@ def _load_config() -> BaseConfig:
     plugin_type = _PluginTypeProbe().plugin_type
     if plugin_type.lower() == "ingest-space":
         return IngestSpaceConfig()
+    if plugin_type.lower() == "ingest-website":
+        return IngestWebsiteConfig()
     return BaseConfig()
 
 
@@ -383,6 +386,10 @@ def _inject_plugin_config(
         deps["chunk_size"] = config.chunk_size
     if "chunk_overlap" in sig.parameters:
         deps["chunk_overlap"] = config.chunk_overlap
+    # RabbitMQ never applied this setting and prunes pages a shorter crawl no
+    # longer returns; only the Phoenix crawl fails when it is incomplete.
+    if "process_pages_limit" in sig.parameters and config.messaging_transport == "jetstream":
+        deps["process_pages_limit"] = getattr(config, "process_pages_limit", 20)
     if "summary_length" in sig.parameters:
         deps["summary_length"] = config.summary_length
 
@@ -550,21 +557,34 @@ def _create_adapters(
 
     # Knowledge store
     if config.vector_db_host:
-        from core.adapters.chromadb import ChromaDBAdapter
+        from core.adapters.chromadb import ChromaDBAdapter, LegacyChromaDBAdapter
 
         store_factory = (
             selectors.entry("knowledge_store").target
             if selectors is not None else ChromaDBAdapter
         )
 
+        if store_factory is ChromaDBAdapter and config.messaging_transport == "rabbitmq":
+            store_factory = LegacyChromaDBAdapter
+
         embeddings_adapter = container._bindings.get(EmbeddingsPort)
-        knowledge_store: KnowledgeStorePort = store_factory(
-            host=config.vector_db_host,
-            port=config.vector_db_port,
-            credentials=config.vector_db_credentials,
-            embeddings=embeddings_adapter,
-            distance_fn=config.vector_db_distance_fn,
-        )
+        store_kwargs: dict[str, Any] = {
+            "host": config.vector_db_host,
+            "port": config.vector_db_port,
+            "credentials": config.vector_db_credentials,
+            "embeddings": embeddings_adapter,
+            "distance_fn": config.vector_db_distance_fn,
+        }
+        if (
+            store_factory is ChromaDBAdapter
+            and config.messaging_transport == "jetstream"
+            and config.plugin_type == "generic"
+        ):
+            # Plain generic chat must work when an optional store is down at boot.
+            store_kwargs["defer_connect_errors"] = True
+        knowledge_store: KnowledgeStorePort = store_factory(**store_kwargs)
+        if isinstance(knowledge_store, ChromaDBAdapter):
+            container.register(ChromaDBAdapter, knowledge_store)
         if config.tracing_enabled:
             from core.tracing import tracing_is_configured
 
@@ -577,7 +597,9 @@ def _create_adapters(
     # OpenAI Assistants (always available — per-request API keys)
     from core.adapters.openai_assistant import OpenAIAssistantAdapter
 
-    container.register(OpenAIAssistantAdapter, OpenAIAssistantAdapter())
+    assistant = (OpenAIAssistantAdapter(default_timeout=effective_config.llm_timeout)
+                 if config.messaging_transport == "jetstream" else OpenAIAssistantAdapter())
+    container.register(OpenAIAssistantAdapter, assistant)
 
     # Re-ranker — registered only when enabled. Left unregistered, plugins
     # keep their `reranker=None` default and never take the re-ranking path,
@@ -926,350 +948,418 @@ async def _run(config: BaseConfig) -> None:
     plugin_class = registry.discover(config.plugin_type)
     logger.info("Discovered plugin: %s", plugin_class.name)
 
-    # Wire adapters
+    from core.adapters.chroma_http import submit_sync
+    from core.adapters.chromadb import ChromaDBAdapter
+
     container = Container()
-    _create_adapters(expert_composition or config, container, expert_plumbing, expert_selectors)
-
-    # Create summarization LLM adapter if fully configured
-    summarize_llm = None
-    summarize_fields = [
-        config.summarize_llm_provider,
-        config.summarize_llm_model,
-        config.summarize_llm_api_key,
-    ]
-    if all(f is not None for f in summarize_fields):
-        from core.provider_factory import create_llm_adapter
-
-        # Build a synthetic config mapping summarize_llm_* to llm_* fields
-        synth_data = config.model_dump()
-        synth_data["llm_provider"] = config.summarize_llm_provider
-        synth_data["llm_model"] = config.summarize_llm_model
-        synth_data["llm_api_key"] = config.summarize_llm_api_key
-        synth_data["llm_temperature"] = (
-            config.summarize_llm_temperature
-            if config.summarize_llm_temperature is not None
-            else 0.3
-        )
-        if config.summarize_llm_base_url is not None:
-            synth_data["llm_base_url"] = config.summarize_llm_base_url
-        if config.summarize_llm_timeout is not None:
-            synth_data["llm_timeout"] = config.summarize_llm_timeout
-        summarize_llm = create_llm_adapter(
-            BaseConfig(**synth_data), disable_thinking=True
-        )
-        logger.info(
-            "Summarization LLM configured: provider=%s, model=%s, endpoint=%s",
-            config.summarize_llm_provider.value,
-            config.summarize_llm_model,
-            "configured" if config.summarize_llm_base_url else "inherited",
-        )
-
-    # Create BoK LLM adapter if fully configured (needs large context window)
-    bok_llm = None
-    bok_fields = [
-        config.bok_llm_provider,
-        config.bok_llm_model,
-        config.bok_llm_api_key,
-    ]
-    if all(f is not None for f in bok_fields):
-        synth_data = config.model_dump()
-        synth_data["llm_provider"] = config.bok_llm_provider
-        synth_data["llm_model"] = config.bok_llm_model
-        synth_data["llm_api_key"] = config.bok_llm_api_key
-        synth_data["llm_temperature"] = (
-            config.bok_llm_temperature
-            if config.bok_llm_temperature is not None
-            else 0.3
-        )
-        if config.bok_llm_base_url is not None:
-            synth_data["llm_base_url"] = config.bok_llm_base_url
-        if config.bok_llm_timeout is not None:
-            synth_data["llm_timeout"] = config.bok_llm_timeout
-        bok_llm = create_llm_adapter(BaseConfig(**synth_data), disable_thinking=True)
-        logger.info(
-            "BoK LLM configured: provider=%s, model=%s, endpoint=%s",
-            config.bok_llm_provider.value,
-            config.bok_llm_model,
-            "configured" if config.bok_llm_base_url else "inherited",
-        )
-
-    # Construct plugin with dependencies
-    deps = container.resolve_for_plugin(plugin_class)
-    plugin_name = config.plugin_type.lower().replace("-", "_") if config.plugin_type else ""
-    expert_composed = plugin_name == "expert"
-    if expert_composed:
-        assert expert_composition is not None
-        assert expert_plumbing is not None
-        assert expert_selectors is not None
-        sig = _compose_expert_dependencies(
-            expert_composition, deps, plugin_class,
-            plumbing=expert_plumbing, selectors=expert_selectors,
-        )
-    else:
-        sig = _inject_plugin_config(
-            deps, plugin_class, config, summarize_llm, bok_llm,
-        )
-    # Non-Expert plugins retain their established, plugin-generic wiring.
-    if not expert_composed and "n_results" in sig.parameters:
-        if plugin_name == "expert":
-            deps["n_results"] = config.expert_n_results
-        elif plugin_name == "guidance":
-            deps["n_results"] = config.guidance_n_results
-        else:
-            deps["n_results"] = config.retrieval_n_results
-    if not expert_composed and "score_threshold" in sig.parameters:
-        if plugin_name == "expert":
-            deps["score_threshold"] = config.expert_min_score
-        elif plugin_name == "guidance":
-            deps["score_threshold"] = config.guidance_min_score
-        else:
-            deps["score_threshold"] = config.retrieval_score_threshold
-    if not expert_composed and "max_context_chars" in sig.parameters:
-        deps["max_context_chars"] = config.max_context_chars
-    if not expert_composed:
-        _inject_answering_config(config, deps, sig)
-    # The whole config object, so the retrieval helper reads the hybrid
-    # settings from one place rather than each plugin re-listing them.
-    if not expert_composed and "hybrid_config" in sig.parameters:
-        deps["hybrid_config"] = config
-    # The re-ranker itself now arrives via `resolve_for_plugin` above, which
-    # resolves the `RerankerPort | None` annotation to the registration made
-    # in `_create_adapters`. Only its scalar settings still need injecting,
-    # and only when it is actually present — otherwise a disabled deployment
-    # would carry re-ranking numbers it never uses.
-    if not expert_composed and "reranker" in deps:
-        if "rerank_candidate_n" in sig.parameters:
-            deps["rerank_candidate_n"] = config.rerank_candidate_n
-        if "rerank_top_k" in sig.parameters:
-            deps["rerank_top_k"] = config.rerank_top_k
-    # Inject the classifier only when routing is enabled. Left absent, the
-    # plugins keep their `query_router=None` default and take their existing
-    # code path — which is what makes disabling this a true rollback rather
-    # than a routing table that merely happens to agree with today.
-    if not expert_composed and config.routing_enabled and "query_router" in sig.parameters:
-        deps["query_router"] = RuleQueryClassifier()
-        if "routing_table" in sig.parameters:
-            deps["routing_table"] = _build_routing_table(
-                config,
-                n_results=deps.get("n_results", config.retrieval_n_results),
-                score_threshold=deps.get(
-                    "score_threshold", config.retrieval_score_threshold,
-                ),
-                max_context_chars=deps.get(
-                    "max_context_chars", config.max_context_chars,
-                ),
-            )
-    # None means disabled, and is checked before any validation code runs — so
-    # disabling is a structural absence rather than a branch inside the check.
-    if not expert_composed and "faithfulness_validator" in sig.parameters:
-        deps["faithfulness_validator"] = (
-            ContextSufficiencyValidator()
-            if config.faithfulness_validation_enabled
-            else None
-        )
-    # Inject the query-rewrite gate
-    if not expert_composed and "max_expansion_ratio" in sig.parameters:
-        deps["max_expansion_ratio"] = config.query_rewrite_max_expansion_ratio
-    if not expert_composed and "max_history_turns" in sig.parameters:
-        # Honour a plugin's own `history_length` when it declares one — it is
-        # that plugin's statement about how much history is meaningful, and it
-        # should never be exceeded by the rewrite prompt.
-        plugin_history = getattr(config, "history_length", None)
-        turns = config.query_rewrite_max_history_turns
-        deps["max_history_turns"] = (
-            min(turns, plugin_history) if plugin_history else turns
-        )
-    if not expert_composed and "max_history_chars" in sig.parameters:
-        deps["max_history_chars"] = config.query_rewrite_max_history_chars
-    if (not expert_composed and "rewrite_policy" in sig.parameters
-            and config.query_rewrite_gating_enabled):
-        policy = _build_rewrite_policy()
-        if policy is not None:
-            deps["rewrite_policy"] = policy
-    # Inject summarization LLM for ingest plugins
-    if "summarize_llm" in sig.parameters:
-        deps["summarize_llm"] = summarize_llm
-    # Inject BoK LLM for ingest plugins (large-context model for BoK summary)
-    if "bok_llm" in sig.parameters:
-        deps["bok_llm"] = bok_llm
-    # Inject chunk threshold for ingest plugins
-    if "chunk_threshold" in sig.parameters:
-        deps["chunk_threshold"] = config.summary_chunk_threshold
-    # Inject summarization toggle and concurrency for ingest plugins
-    if "summarize_enabled" in sig.parameters:
-        deps["summarize_enabled"] = config.summarize_enabled
-    if "summarize_concurrency" in sig.parameters:
-        deps["summarize_concurrency"] = config.summarize_concurrency
-    if "ingest_batch_size" in sig.parameters:
-        deps["ingest_batch_size"] = config.ingest_batch_size
-    # Inject GraphQL client for ingest-space plugin
-    if "graphql_client" in sig.parameters:
-        from plugins.ingest_space.graphql_client import GraphQLClient
-        gql_endpoint = getattr(config, "api_endpoint_private_graphql", "") or os.environ.get("API_ENDPOINT_PRIVATE_GRAPHQL", "")
-        kratos_url = getattr(config, "auth_kratos_public_url", "") or os.environ.get("AUTH_ORY_KRATOS_PUBLIC_BASE_URL", "")
-        admin_email = getattr(config, "auth_admin_email", "") or os.environ.get("AUTH_ADMIN_EMAIL", "")
-        admin_password = getattr(config, "auth_admin_password", "") or os.environ.get("AUTH_ADMIN_PASSWORD", "")
-        if gql_endpoint and admin_email and admin_password:
-            deps["graphql_client"] = GraphQLClient(
-                graphql_endpoint=gql_endpoint,
-                kratos_public_url=kratos_url,
-                email=admin_email,
-                password=admin_password,
-            )
-            logger.info("GraphQL client configured")
-        else:
-            logger.warning("GraphQL client not configured — missing API_ENDPOINT_PRIVATE_GRAPHQL, AUTH_ADMIN_EMAIL, or AUTH_ADMIN_PASSWORD")
-    plugin = plugin_class(**deps)
-    if expert_composed:
-        assert expert_composition is not None
-        logger.info(
-            "Expert composition fingerprint=%s",
-            _expert_composition_fingerprint(expert_composition),
-        )
-
-    # Plugin lifecycle: startup
-    await plugin.startup()
-    logger.info("Plugin %s started", plugin.name)
-
-    # Track in-flight pipeline tasks for graceful shutdown
+    plugin = transport = health = None
     active_tasks: set[asyncio.Task] = set()
+    construction = construction_operation = waiting = None
 
-    if config.messaging_transport == "jetstream":
-        from core.adapters.jetstream import JetStreamEngine
-        from core.events.input import Input
-        from core.provider_factory import create_llm_adapter
+    def close_store():
+        store = container._bindings.get(ChromaDBAdapter)
+        if store is not None:
+            store.close()
 
-        async def handle_invocation(event: Input):
-            external = event.external_config
-            if external and (external.api_key or external.model):
-                base_config = _resolve_plugin_llm_config(config)
-                overrides: dict[str, Any] = {}
-                if external.api_key:
-                    overrides = {
+    try:
+        # Wire adapters
+        if config.messaging_transport == "jetstream":
+            from core.adapters.chroma_http import Operation, _operation_cancelled
+
+            construction_operation = Operation()
+            token = _operation_cancelled.set(construction_operation)
+            try:
+                construction = submit_sync(lambda: _create_adapters(
+                    expert_composition or config, container, expert_plumbing, expert_selectors,
+                ))
+            finally:
+                _operation_cancelled.reset(token)
+            waiting = asyncio.wrap_future(construction)
+            waiting.add_done_callback(lambda future: future.exception() if not future.cancelled() else None)
+            async with asyncio.timeout(construction_operation.remaining()):
+                await asyncio.shield(waiting)
+        else:
+            _create_adapters(expert_composition or config, container, expert_plumbing, expert_selectors)
+
+        # Create summarization LLM adapter if fully configured
+        summarize_llm = None
+        summarize_fields = [
+            config.summarize_llm_provider,
+            config.summarize_llm_model,
+            config.summarize_llm_api_key,
+        ]
+        if all(f is not None for f in summarize_fields):
+            from core.provider_factory import create_llm_adapter
+
+            # Build a synthetic config mapping summarize_llm_* to llm_* fields
+            synth_data = config.model_dump()
+            synth_data["llm_provider"] = config.summarize_llm_provider
+            synth_data["llm_model"] = config.summarize_llm_model
+            synth_data["llm_api_key"] = config.summarize_llm_api_key
+            synth_data["llm_temperature"] = (
+                config.summarize_llm_temperature
+                if config.summarize_llm_temperature is not None
+                else 0.3
+            )
+            if config.summarize_llm_base_url is not None:
+                synth_data["llm_base_url"] = config.summarize_llm_base_url
+            if config.summarize_llm_timeout is not None:
+                synth_data["llm_timeout"] = config.summarize_llm_timeout
+            summarize_llm = create_llm_adapter(
+                BaseConfig(**synth_data), disable_thinking=True
+            )
+            logger.info(
+                "Summarization LLM configured: provider=%s, model=%s, endpoint=%s",
+                config.summarize_llm_provider.value,
+                config.summarize_llm_model,
+                "configured" if config.summarize_llm_base_url else "inherited",
+            )
+
+        # Create BoK LLM adapter if fully configured (needs large context window)
+        bok_llm = None
+        bok_fields = [
+            config.bok_llm_provider,
+            config.bok_llm_model,
+            config.bok_llm_api_key,
+        ]
+        if all(f is not None for f in bok_fields):
+            synth_data = config.model_dump()
+            synth_data["llm_provider"] = config.bok_llm_provider
+            synth_data["llm_model"] = config.bok_llm_model
+            synth_data["llm_api_key"] = config.bok_llm_api_key
+            synth_data["llm_temperature"] = (
+                config.bok_llm_temperature
+                if config.bok_llm_temperature is not None
+                else 0.3
+            )
+            if config.bok_llm_base_url is not None:
+                synth_data["llm_base_url"] = config.bok_llm_base_url
+            if config.bok_llm_timeout is not None:
+                synth_data["llm_timeout"] = config.bok_llm_timeout
+            bok_llm = create_llm_adapter(BaseConfig(**synth_data), disable_thinking=True)
+            logger.info(
+                "BoK LLM configured: provider=%s, model=%s, endpoint=%s",
+                config.bok_llm_provider.value,
+                config.bok_llm_model,
+                "configured" if config.bok_llm_base_url else "inherited",
+            )
+
+        # Construct plugin with dependencies
+        deps = container.resolve_for_plugin(plugin_class)
+        plugin_name = config.plugin_type.lower().replace("-", "_") if config.plugin_type else ""
+        expert_composed = plugin_name == "expert"
+        if expert_composed:
+            assert expert_composition is not None
+            assert expert_plumbing is not None
+            assert expert_selectors is not None
+            sig = _compose_expert_dependencies(
+                expert_composition, deps, plugin_class,
+                plumbing=expert_plumbing, selectors=expert_selectors,
+            )
+        else:
+            sig = _inject_plugin_config(
+                deps, plugin_class, config, summarize_llm, bok_llm,
+            )
+        # Non-Expert plugins retain their established, plugin-generic wiring.
+        if not expert_composed and "n_results" in sig.parameters:
+            if plugin_name == "expert":
+                deps["n_results"] = config.expert_n_results
+            elif plugin_name == "guidance":
+                deps["n_results"] = config.guidance_n_results
+            else:
+                deps["n_results"] = config.retrieval_n_results
+        if not expert_composed and "score_threshold" in sig.parameters:
+            if plugin_name == "expert":
+                deps["score_threshold"] = config.expert_min_score
+            elif plugin_name == "guidance":
+                deps["score_threshold"] = config.guidance_min_score
+            else:
+                deps["score_threshold"] = config.retrieval_score_threshold
+        if not expert_composed and "max_context_chars" in sig.parameters:
+            deps["max_context_chars"] = config.max_context_chars
+        if not expert_composed:
+            _inject_answering_config(config, deps, sig)
+        # The whole config object, so the retrieval helper reads the hybrid
+        # settings from one place rather than each plugin re-listing them.
+        if not expert_composed and "hybrid_config" in sig.parameters:
+            deps["hybrid_config"] = config
+        # The re-ranker itself now arrives via `resolve_for_plugin` above, which
+        # resolves the `RerankerPort | None` annotation to the registration made
+        # in `_create_adapters`. Only its scalar settings still need injecting,
+        # and only when it is actually present — otherwise a disabled deployment
+        # would carry re-ranking numbers it never uses.
+        if not expert_composed and "reranker" in deps:
+            if "rerank_candidate_n" in sig.parameters:
+                deps["rerank_candidate_n"] = config.rerank_candidate_n
+            if "rerank_top_k" in sig.parameters:
+                deps["rerank_top_k"] = config.rerank_top_k
+        # Inject the classifier only when routing is enabled. Left absent, the
+        # plugins keep their `query_router=None` default and take their existing
+        # code path — which is what makes disabling this a true rollback rather
+        # than a routing table that merely happens to agree with today.
+        if not expert_composed and config.routing_enabled and "query_router" in sig.parameters:
+            deps["query_router"] = RuleQueryClassifier()
+            if "routing_table" in sig.parameters:
+                deps["routing_table"] = _build_routing_table(
+                    config,
+                    n_results=deps.get("n_results", config.retrieval_n_results),
+                    score_threshold=deps.get(
+                        "score_threshold", config.retrieval_score_threshold,
+                    ),
+                    max_context_chars=deps.get(
+                        "max_context_chars", config.max_context_chars,
+                    ),
+                )
+        # None means disabled, and is checked before any validation code runs — so
+        # disabling is a structural absence rather than a branch inside the check.
+        if not expert_composed and "faithfulness_validator" in sig.parameters:
+            deps["faithfulness_validator"] = (
+                ContextSufficiencyValidator()
+                if config.faithfulness_validation_enabled
+                else None
+            )
+        # Inject the query-rewrite gate
+        if not expert_composed and "max_expansion_ratio" in sig.parameters:
+            deps["max_expansion_ratio"] = config.query_rewrite_max_expansion_ratio
+        if not expert_composed and "max_history_turns" in sig.parameters:
+            # Honour a plugin's own `history_length` when it declares one — it is
+            # that plugin's statement about how much history is meaningful, and it
+            # should never be exceeded by the rewrite prompt.
+            plugin_history = getattr(config, "history_length", None)
+            turns = config.query_rewrite_max_history_turns
+            deps["max_history_turns"] = (
+                min(turns, plugin_history) if plugin_history else turns
+            )
+        if not expert_composed and "max_history_chars" in sig.parameters:
+            deps["max_history_chars"] = config.query_rewrite_max_history_chars
+        if (not expert_composed and "rewrite_policy" in sig.parameters
+                and config.query_rewrite_gating_enabled):
+            policy = _build_rewrite_policy()
+            if policy is not None:
+                deps["rewrite_policy"] = policy
+        # Inject summarization LLM for ingest plugins
+        if "summarize_llm" in sig.parameters:
+            deps["summarize_llm"] = summarize_llm
+        # Inject BoK LLM for ingest plugins (large-context model for BoK summary)
+        if "bok_llm" in sig.parameters:
+            deps["bok_llm"] = bok_llm
+        # Inject chunk threshold for ingest plugins
+        if "chunk_threshold" in sig.parameters:
+            deps["chunk_threshold"] = config.summary_chunk_threshold
+        # Inject summarization toggle and concurrency for ingest plugins
+        if "summarize_enabled" in sig.parameters:
+            deps["summarize_enabled"] = config.summarize_enabled
+        if "summarize_concurrency" in sig.parameters:
+            deps["summarize_concurrency"] = config.summarize_concurrency
+        if "ingest_batch_size" in sig.parameters:
+            deps["ingest_batch_size"] = config.ingest_batch_size
+        # Inject GraphQL client for ingest-space plugin
+        if "graphql_client" in sig.parameters and config.messaging_transport == "rabbitmq":
+            from plugins.ingest_space.graphql_client import GraphQLClient
+            gql_endpoint = getattr(config, "api_endpoint_private_graphql", "") or os.environ.get("API_ENDPOINT_PRIVATE_GRAPHQL", "")
+            kratos_url = getattr(config, "auth_kratos_public_url", "") or os.environ.get("AUTH_ORY_KRATOS_PUBLIC_BASE_URL", "")
+            admin_email = getattr(config, "auth_admin_email", "") or os.environ.get("AUTH_ADMIN_EMAIL", "")
+            admin_password = getattr(config, "auth_admin_password", "") or os.environ.get("AUTH_ADMIN_PASSWORD", "")
+            if gql_endpoint and admin_email and admin_password:
+                deps["graphql_client"] = GraphQLClient(
+                    graphql_endpoint=gql_endpoint,
+                    kratos_public_url=kratos_url,
+                    email=admin_email,
+                    password=admin_password,
+                )
+                logger.info("GraphQL client configured")
+            else:
+                logger.warning("GraphQL client not configured — missing API_ENDPOINT_PRIVATE_GRAPHQL, AUTH_ADMIN_EMAIL, or AUTH_ADMIN_PASSWORD")
+        if "responses_api" in sig.parameters:
+            deps["responses_api"] = config.messaging_transport == "jetstream"
+        if "local_history" in sig.parameters:
+            deps["local_history"] = config.messaging_transport == "jetstream"
+        plugin = plugin_class(**deps)
+        if expert_composed:
+            assert expert_composition is not None
+            logger.info(
+                "Expert composition fingerprint=%s",
+                _expert_composition_fingerprint(expert_composition),
+            )
+
+        # Plugin lifecycle: startup
+        await plugin.startup()
+        logger.info("Plugin %s started", plugin.name)
+
+        if config.messaging_transport == "jetstream":
+            from core.adapters.jetstream import JetStreamEngine
+            from core.events.input import Input
+            from core.provider_factory import create_llm_adapter
+
+            base_llm_config = config if expert_composed else _resolve_plugin_llm_config(config)
+
+            async def handle_invocation(event):
+                external = event.external_config if isinstance(event, Input) else None
+                if external and external.api_key and "llm" in deps:
+                    from core.provider_factory import phoenix_openai_model
+
+                    llm_config = base_llm_config.model_copy(update={
                         "llm_provider": LLMProvider.openai,
                         "llm_api_key": external.api_key,
                         "llm_base_url": None,
-                    }
-                    if base_config.llm_provider != LLMProvider.openai or base_config.llm_base_url:
-                        overrides["llm_model"] = None
-                if external.model:
-                    overrides["llm_model"] = external.model
-                llm_config = base_config.model_copy(update=overrides)
-                engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
-                return await engine.handle(event)
-            return await plugin.handle(event)
+                        "llm_model": phoenix_openai_model(external.model),
+                    })
+                    engine = plugin_class(**{**deps, "llm": create_llm_adapter(llm_config)})
+                    return await engine.handle(event)
+                return await plugin.handle(event)
 
-        assert config.nats_url and config.core_internal_url
-        transport = JetStreamEngine(config.nats_url, config.core_internal_url, config.pipeline_timeout)
-        await transport.start(handle_invocation)
-    else:
-        transport = RabbitMQAdapter(
-            host=config.rabbitmq_host,
-            port=config.rabbitmq_port,
-            user=config.rabbitmq_user,
-            password=config.rabbitmq_password,
-            exchange_name=config.rabbitmq_exchange,
-            heartbeat=config.rabbitmq_heartbeat,
-            max_retries=config.rabbitmq_max_retries,
-        )
-        await transport.connect()
-        on_message = build_message_handler(
-            config=config,
-            plugin=plugin,
-            router=Router(plugin_type=config.plugin_type),
-            transport=transport,
-            active_tasks=active_tasks,
-        )
-        await transport.consume_with_message(config.rabbitmq_input_queue, on_message)
-
-    # Health server
-    health = HealthServer(port=config.health_port)
-    health.add_check(config.messaging_transport, transport.is_connected)
-    health.add_check("plugin", lambda: True)
-    await health.start()
-
-    logger.info("Engine ready — consuming")
-
-    # Shutdown handling
-    stop_event = asyncio.Event()
-
-    def _signal_handler() -> None:
-        logger.info("Shutdown signal received")
-        stop_event.set()
-
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, _signal_handler)
-
-    await stop_event.wait()
-
-    # Graceful shutdown
-    logger.info("Shutting down...")
-
-    # Stop JetStream intake and drain its active delivery before tearing down the plugin.
-    if config.messaging_transport == "jetstream":
-        await transport.close()
-    elif active_tasks:
-        logger.info(
-            "Waiting for %d in-flight pipeline task(s) to complete (30s grace)...",
-            len(active_tasks),
-        )
-        done, pending = await asyncio.wait(active_tasks, timeout=30)
-        if pending:
-            logger.warning(
-                "Cancelling %d pipeline task(s) that did not complete in time",
-                len(pending),
+            assert config.nats_url and config.core_internal_url
+            transport = JetStreamEngine(config.nats_url, config.core_internal_url, config.pipeline_timeout, config.plugin_type)
+            await transport.start(handle_invocation)
+            chroma_store = container._bindings.get(ChromaDBAdapter)
+            if chroma_store is not None and transport.index_versions is not None:
+                transport.index_versions.stores.add(chroma_store)
+        else:
+            transport = RabbitMQAdapter(
+                host=config.rabbitmq_host,
+                port=config.rabbitmq_port,
+                user=config.rabbitmq_user,
+                password=config.rabbitmq_password,
+                exchange_name=config.rabbitmq_exchange,
+                heartbeat=config.rabbitmq_heartbeat,
+                max_retries=config.rabbitmq_max_retries,
             )
-            for task in pending:
-                task.cancel()
-            # Wait briefly for cancellation to propagate
-            await asyncio.wait(pending, timeout=5)
+            await transport.connect()
+            on_message = build_message_handler(
+                config=config,
+                plugin=plugin,
+                router=Router(plugin_type=config.plugin_type),
+                transport=transport,
+                active_tasks=active_tasks,
+            )
+            await transport.consume_with_message(config.rabbitmq_input_queue, on_message)
 
-    await health.stop()
-    await plugin.shutdown()
-    await _shutdown_tracing_bounded()
-    if config.messaging_transport != "jetstream":
-        await transport.close()
-    logger.info("Shutdown complete")
+        # Health server
+        health = HealthServer(port=config.health_port)
+        health.add_check(config.messaging_transport, transport.is_connected)
+        health.add_check("plugin", lambda: True)
+        if config.messaging_transport == "jetstream":
+            chroma_store = container._bindings.get(ChromaDBAdapter)
+            if chroma_store is not None:
+                health.add_check("chroma", chroma_store.is_healthy)
+        await health.start()
+
+        logger.info("Engine ready — consuming")
+
+        # Shutdown handling
+        stop_event = asyncio.Event()
+
+        def _signal_handler() -> None:
+            logger.info("Shutdown signal received")
+            stop_event.set()
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, _signal_handler)
+
+        await stop_event.wait()
+
+    finally:
+        try:
+            # Graceful shutdown
+            logger.info("Shutting down...")
+
+            # Stop JetStream intake and drain its active delivery before tearing down the plugin.
+            if config.messaging_transport == "jetstream" and transport is not None:
+                await transport.close()
+            elif active_tasks:
+                logger.info(
+                    "Waiting for %d in-flight pipeline task(s) to complete (30s grace)...",
+                    len(active_tasks),
+                )
+                done, pending = await asyncio.wait(active_tasks, timeout=30)
+                if pending:
+                    logger.warning(
+                        "Cancelling %d pipeline task(s) that did not complete in time",
+                        len(pending),
+                    )
+                    for task in pending:
+                        task.cancel()
+                    # Wait briefly for cancellation to propagate
+                    await asyncio.wait(pending, timeout=5)
+
+            if health is not None:
+                await health.stop()
+            if plugin is not None:
+                await plugin.shutdown()
+            await _shutdown_tracing_bounded()
+            if config.messaging_transport != "jetstream" and transport is not None:
+                await transport.close()
+            logger.info("Shutdown complete")
+        finally:
+            if config.messaging_transport == "jetstream":
+                if construction_operation is not None:
+                    construction_operation.interrupt()
+                if waiting is not None and not waiting.done():
+                    waiting.cancel()
+                if construction is not None and not construction.done():
+                    # Construction still owns partial resources; release them even
+                    # if this event loop has exited before the worker returns.
+                    construction.add_done_callback(lambda _future: submit_sync(close_store))
+                else:
+                    await asyncio.wrap_future(submit_sync(close_store))
 
 
 def main() -> None:
     import concurrent.futures
 
-    config = _load_config()
-    setup_logging(level=config.log_level, plugin_type=config.plugin_type)
-    from core.tracing import configure_tracing
-
-    configure_tracing(config)
-    logger.info("Starting virtual-contributor engine with plugin: %s", config.plugin_type)
-    # Resolve the plugin class up front so sizing is logged only where consumed.
+    # Select the privacy boundary before full validation can log configuration.
+    probe = _PluginTypeProbe()
+    if probe.messaging_transport == "jetstream":
+        setup_logging(plugin_type=probe.plugin_type, messaging_transport="jetstream")
     try:
-        logged_plugin_class: type | None = PluginRegistry().discover(config.plugin_type)
-    except Exception:  # discovery errors surface later in _run with full context
-        logged_plugin_class = None
-    _log_config(config, logged_plugin_class)
-
-    # Expand default thread pool to prevent deadlocks when multiple
-    # concurrent pipelines use asyncio.to_thread for sync LLM calls
-    loop = asyncio.new_event_loop()
-    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=32))
-    asyncio.set_event_loop(loop)
-
+        config = _load_config()
+    except Exception:
+        if probe.messaging_transport != "jetstream":
+            raise
+        logger.error("Worker configuration failed")
+        raise SystemExit(1) from None
+    setup_logging(
+        level=config.log_level, plugin_type=config.plugin_type,
+        messaging_transport=config.messaging_transport,
+    )
+    loop = None
     try:
+        from core.tracing import configure_tracing
+
+        configure_tracing(config)
+        logger.info("Starting virtual-contributor engine with plugin: %s", config.plugin_type)
+        # Resolve the plugin class up front so sizing is logged only where consumed.
+        try:
+            logged_plugin_class: type | None = PluginRegistry().discover(config.plugin_type)
+        except Exception:  # discovery errors surface later in _run
+            logged_plugin_class = None
+        _log_config(config, logged_plugin_class)
+
+        # Expand the pool for concurrent pipelines using sync LLM calls.
+        loop = asyncio.new_event_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=32))
+        asyncio.set_event_loop(loop)
         loop.run_until_complete(_run(config))
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if config.messaging_transport != "jetstream":
+            raise
+        logger.error("Worker failed")
+        raise SystemExit(1) from None
     finally:
         # Crash-path flush: shutdown_on_exit=False removed the SDK atexit
         # hook (it unbounded process exit against a dead collector), so an
         # exception escaping _run would otherwise drop the last ~1s of
         # buffered spans — the very spans describing the crash. Same 5s
         # daemon-thread bound as the graceful path.
-        try:
-            loop.run_until_complete(_shutdown_tracing_bounded())
-        except Exception:
-            logger.warning("Crash-path tracing flush failed", exc_info=True)
-        loop.close()
+        if loop is not None:
+            try:
+                loop.run_until_complete(_shutdown_tracing_bounded())
+            except Exception:
+                logger.warning("Crash-path tracing flush failed", exc_info=True)
+            loop.close()
 
 
 if __name__ == "__main__":

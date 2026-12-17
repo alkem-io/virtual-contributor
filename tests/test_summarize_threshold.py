@@ -84,17 +84,17 @@ class TestChunkThresholdConfigValidation:
     """Test config validation for summary_chunk_threshold."""
 
     def test_default_is_4(self) -> None:
-        config = BaseConfig(llm_api_key="key")
+        config = BaseConfig(llm_api_key="key", messaging_transport="rabbitmq")
         assert config.summary_chunk_threshold == 4
 
     def test_rejects_zero(self) -> None:
         with pytest.raises(ValueError, match="SUMMARY_CHUNK_THRESHOLD"):
-            BaseConfig(llm_api_key="key", summary_chunk_threshold=0)
+            BaseConfig(llm_api_key="key", summary_chunk_threshold=0, messaging_transport="rabbitmq")
 
     def test_rejects_negative(self) -> None:
         with pytest.raises(ValueError, match="SUMMARY_CHUNK_THRESHOLD"):
-            BaseConfig(llm_api_key="key", summary_chunk_threshold=-1)
+            BaseConfig(llm_api_key="key", summary_chunk_threshold=-1, messaging_transport="rabbitmq")
 
     def test_accepts_positive(self) -> None:
-        config = BaseConfig(llm_api_key="key", summary_chunk_threshold=10)
+        config = BaseConfig(llm_api_key="key", summary_chunk_threshold=10, messaging_transport="rabbitmq")
         assert config.summary_chunk_threshold == 10

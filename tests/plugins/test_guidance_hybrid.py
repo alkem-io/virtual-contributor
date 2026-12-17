@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from core.adapters.chromadb import ChromaDBAdapter
+from core.domain.retrieval_filters import FACTUAL_WHERE
 from core.ports.knowledge_store import QueryResult
+from core.tracing_knowledge_store import TracedKnowledgeStore
 from plugins.guidance.plugin import DEFAULT_COLLECTIONS, GuidancePlugin
 from tests.conftest import MockKnowledgeStorePort, MockLLMPort, make_input
 
@@ -199,3 +206,132 @@ class TestHybridEnabledKeepsRankOrdering:
             make_input(message="What does Traefik do?")
         )
         assert "rare-url" in {s.source for s in response.sources}
+
+
+@pytest.fixture
+def local_chroma(monkeypatch):
+    """Use the built-in adapter with only its Chroma client replaced."""
+    collections = {}
+    for name in DEFAULT_COLLECTIONS:
+        collection = MagicMock()
+        collection.query.return_value = {
+            "documents": [[f"Knowledge from {name}"]],
+            "metadatas": [[{"source": name, "title": name}]],
+            "distances": [[0.1]],
+            "ids": [[name]],
+        }
+        collections[name] = collection
+    client = MagicMock()
+    client.get_or_create_collection.side_effect = lambda name, **kw: collections[name]
+    monkeypatch.setattr(ChromaDBAdapter, "_create_client", lambda *a: client)
+
+    async def embed_query(texts):
+        await asyncio.sleep(0)
+        return [[float(sum(text.encode("utf-8"))), float(len(text))] for text in texts]
+
+    embeddings = MagicMock()
+    embeddings.embed_query = AsyncMock(side_effect=embed_query)
+    adapter = ChromaDBAdapter(host="unused-local-client", embeddings=embeddings)
+    return adapter, embeddings, collections
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize("hybrid", [None, _Hybrid()])
+@pytest.mark.parametrize("question, expected_queries", [
+    ("traefik", ["traefik"]),
+    ("What does Traefik do?", ["What does Traefik do?", "traefik"]),
+])
+async def test_handle_shares_exact_vectors_across_sites_but_not_followups(
+    local_chroma, traced, hybrid, question, expected_queries,
+):
+    adapter, embeddings, collections = local_chroma
+    store = TracedKnowledgeStore(adapter) if traced else adapter
+    llm = MockLLMPort(response=question)
+    plugin = GuidancePlugin(llm=llm, knowledge_store=store, hybrid_config=hybrid)
+    queries = expected_queries if hybrid else [question]
+
+    for turn in range(2):
+        response = await plugin.handle(make_input(
+            message=question,
+            history=[{"role": "human", "content": question}] if turn else [],
+        ))
+        assert embeddings.embed_query.await_count == len(queries) * (turn + 1)
+        assert [call.args[0] for call in embeddings.embed_query.await_args_list] == [
+            [query] for query in queries
+        ] * (turn + 1)
+        assert [source.source for source in response.sources] == DEFAULT_COLLECTIONS
+        prompt = llm.calls[-1][0]["content"]
+        for name, collection in collections.items():
+            assert f"Knowledge from {name}" in prompt
+            assert collection.query.call_count == (2 if hybrid else 1) * (turn + 1)
+            assert all(
+                call.kwargs["where"] == FACTUAL_WHERE
+                for call in collection.query.call_args_list
+            )
+        # Every site receives the same vector object, including both hybrid
+        # arms when the lexical terms are exactly the original question.
+        if question == "traefik":
+            calls = [collection.query.call_args_list[-1] for collection in collections.values()]
+            assert all(
+                call.kwargs["query_embeddings"] is calls[0].kwargs["query_embeddings"]
+                for call in calls
+            )
+        assert adapter._query_embedding_cache.get() is None
+
+
+@pytest.mark.parametrize("traced", [False, True])
+@pytest.mark.parametrize("second_question", ["traefik", "chroma"])
+async def test_handle_keeps_overlapping_requests_separate(
+    local_chroma, traced, second_question,
+):
+    adapter, embeddings, collections = local_chroma
+    store = TracedKnowledgeStore(adapter) if traced else adapter
+    plugin = _plugin(store, hybrid=_Hybrid())
+    release = asyncio.Event()
+    both_started = asyncio.Event()
+    deterministic_embed = embeddings.embed_query.side_effect
+
+    async def blocked_embed(texts):
+        if embeddings.embed_query.await_count >= 2:
+            both_started.set()
+        await release.wait()
+        return await deterministic_embed(texts)
+
+    embeddings.embed_query.side_effect = blocked_embed
+    requests = [
+        asyncio.create_task(plugin.handle(make_input(message=question)))
+        for question in ("traefik", second_question)
+    ]
+    try:
+        await asyncio.wait_for(both_started.wait(), timeout=5)
+    finally:
+        release.set()
+        responses = await asyncio.gather(*requests)
+
+    assert embeddings.embed_query.await_count == 2
+    assert sorted(call.args[0][0] for call in embeddings.embed_query.await_args_list) == sorted([
+        "traefik", second_question,
+    ])
+    for response in responses:
+        assert [source.source for source in response.sources] == DEFAULT_COLLECTIONS
+    for collection in collections.values():
+        vectors = [call.kwargs["query_embeddings"] for call in collection.query.call_args_list]
+        assert len(vectors) == 4
+        # Separate submissions may have equal values, but never share a vector.
+        assert len({id(vector) for vector in vectors}) == 2
+        assert {tuple(vector[0]) for vector in vectors} == {
+            (float(sum(question.encode("utf-8"))), float(len(question)))
+            for question in ("traefik", second_question)
+        }
+    assert adapter._query_embedding_cache.get() is None
+
+
+@pytest.mark.parametrize("scope", [None, False])
+async def test_handle_accepts_a_store_without_a_callable_embedding_scope(scope):
+    store = _Store()
+    store.query_embedding_scope = scope
+    response = await _plugin(store, hybrid=_Hybrid()).handle(
+        make_input(message="What does Traefik do?")
+    )
+    assert "rare-url" in {source.source for source in response.sources}
+    assert sorted(store.lexical_calls) == sorted(DEFAULT_COLLECTIONS)

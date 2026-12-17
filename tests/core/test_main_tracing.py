@@ -17,7 +17,7 @@ def test_tracing_config_logging_is_safe(caplog) -> None:
     empty caplog.text and would not catch a real header leak, so pin the level
     and first prove the header line was actually captured."""
     caplog.set_level(logging.INFO)
-    _log_config(BaseConfig(llm_base_url="http://local", tracing_otlp_headers="Authorization=secret"))
+    _log_config(BaseConfig(llm_base_url="http://local", tracing_otlp_headers="Authorization=secret", messaging_transport="rabbitmq"))
     assert "TRACING_OTLP_HEADERS" in caplog.text  # the field was logged at all
     assert "Authorization=secret" not in caplog.text
     assert "secret" not in caplog.text
@@ -27,7 +27,7 @@ def test_hierarchy_startup_log_reports_safe_enablement_and_cap(caplog) -> None:
     caplog.set_level(logging.INFO)
     _log_config(BaseConfig(
         llm_base_url="http://local", expert_hierarchical_retrieval_enabled=True,
-        expert_hierarchy_max_branches=2, expert_hierarchy_display_names_enabled=False,
+        expert_hierarchy_max_branches=2, expert_hierarchy_display_names_enabled=False, messaging_transport="rabbitmq",
     ))
     assert "EXPERT_HIERARCHICAL_RETRIEVAL_ENABLED=True" in caplog.text
     assert "EXPERT_HIERARCHY_MAX_BRANCHES=2" in caplog.text
@@ -36,14 +36,14 @@ def test_hierarchy_startup_log_reports_safe_enablement_and_cap(caplog) -> None:
 
 def test_startup_log_reports_exact_embedding_query_safety_controls(caplog) -> None:
     caplog.set_level(logging.INFO)
-    _log_config(BaseConfig(llm_base_url="http://local", embeddings_query_max_utf8_bytes=111, query_rewrite_max_utf8_bytes=99, embeddings_max_attempts=2, embeddings_attempt_timeout_seconds=3, embeddings_total_deadline_seconds=4))
+    _log_config(BaseConfig(llm_base_url="http://local", embeddings_query_max_utf8_bytes=111, query_rewrite_max_utf8_bytes=99, embeddings_max_attempts=2, embeddings_attempt_timeout_seconds=3, embeddings_total_deadline_seconds=4, messaging_transport="rabbitmq"))
     for key, value in (("EMBEDDINGS_QUERY_MAX_UTF8_BYTES", 111), ("QUERY_REWRITE_MAX_UTF8_BYTES", 99), ("EMBEDDINGS_MAX_ATTEMPTS", 2), ("EMBEDDINGS_ATTEMPT_TIMEOUT_SECONDS", 3), ("EMBEDDINGS_TOTAL_DEADLINE_SECONDS", 4)):
         assert f"{key}={value}" in caplog.text
 
 
 def test_startup_log_with_safety_controls_omits_secrets_and_dynamic_values(caplog) -> None:
     caplog.set_level(logging.INFO)
-    _log_config(BaseConfig(llm_base_url="https://user:secret@example.test", embeddings_api_key="embedding-secret", llm_api_key="llm-secret"))
+    _log_config(BaseConfig(llm_base_url="https://user:secret@example.test", embeddings_api_key="embedding-secret", llm_api_key="llm-secret", messaging_transport="rabbitmq"))
     assert "embedding-secret" not in caplog.text
     assert "llm-secret" not in caplog.text
 
@@ -101,7 +101,7 @@ async def test_complete_startup_logging_omits_configured_endpoint_sentinels(capl
         embeddings_total_deadline_seconds=4,
         expert_hierarchical_retrieval_enabled=True,
         expert_hierarchy_max_branches=2,
-        expert_hierarchy_display_names_enabled=False,
+        expert_hierarchy_display_names_enabled=False, messaging_transport="rabbitmq",
     )
     class Plugin:
         name = "in-memory"
@@ -204,6 +204,7 @@ async def test_complete_startup_logging_omits_configured_endpoint_sentinels(capl
 
     monkeypatch.setattr("core.provider_factory.create_llm_adapter", lambda _config, **_kwargs: object())
     monkeypatch.setattr("core.adapters.chromadb.ChromaDBAdapter", Store)
+    monkeypatch.setattr("core.adapters.chromadb.LegacyChromaDBAdapter", Store)
     monkeypatch.setattr("core.adapters.openai_compatible_embeddings.OpenAICompatibleEmbeddingsAdapter", Embeddings)
     monkeypatch.setattr(main.PluginRegistry, "discover", lambda *_args: Plugin)
     monkeypatch.setattr("core.adapters.rabbitmq.aio_pika.connect_robust", connect_robust)
@@ -280,13 +281,16 @@ async def test_refused_broker_startup_omits_complete_configuration_sentinels(
         embeddings_total_deadline_seconds=4,
         expert_hierarchical_retrieval_enabled=True,
         expert_hierarchy_max_branches=2,
-        expert_hierarchy_display_names_enabled=False,
+        expert_hierarchy_display_names_enabled=False, messaging_transport="rabbitmq",
     )
 
     class Plugin:
         name = "in-memory"
 
         async def startup(self) -> None:
+            pass
+
+        async def shutdown(self) -> None:
             pass
 
     monkeypatch.setattr(main.PluginRegistry, "discover", lambda *_: Plugin)
@@ -348,7 +352,7 @@ async def test_complete_startup_and_one_message_cycle_omit_the_queue_name(
         embeddings_total_deadline_seconds=4,
         expert_hierarchical_retrieval_enabled=True,
         expert_hierarchy_max_branches=2,
-        expert_hierarchy_display_names_enabled=False,
+        expert_hierarchy_display_names_enabled=False, messaging_transport="rabbitmq",
     )
 
     class Plugin:
@@ -517,7 +521,7 @@ def test_factory_adds_callbacks_only_after_local_tracing_is_configured() -> None
     config = BaseConfig(
         llm_base_url="http://local",
         tracing_enabled=True,
-        tracing_otlp_endpoint="http://collector.internal/v1/traces",
+        tracing_otlp_endpoint="http://collector.internal/v1/traces", messaging_transport="rabbitmq",
     )
     model = MagicMock()
     with patch("core.provider_factory._get_model_class", return_value=MagicMock(return_value=model)) as factory:
@@ -579,6 +583,7 @@ class _Message:
 
 
 class _MainConfig(BaseConfig):
+    messaging_transport: str = "rabbitmq"
     rabbitmq_exchange: str = "test-exchange"
     rabbitmq_result_routing_key: str = "test-result"
     rabbitmq_input_queue: str = "test-queue"

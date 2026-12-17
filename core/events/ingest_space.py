@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from core.events.base import EventBase
 
@@ -28,6 +28,7 @@ class IngestBodyOfKnowledge(EventBase):
 class IngestBodyOfKnowledgeResult(EventBase):
     """Result of a body-of-knowledge ingestion run."""
 
+    _failure_reason: str | None = PrivateAttr(default=None)
     body_of_knowledge_id: str = Field(alias="bodyOfKnowledgeId")
     type: str
     purpose: str

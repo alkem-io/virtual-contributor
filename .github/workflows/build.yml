@@ -5,6 +5,9 @@ on:
     branches: [develop]
   release:
     types: [published]
+  # By hand, from the branch the run is started on: a feature branch can be tried on a development
+  # environment before it merges. It pushes ghcr.io/<repository>:<branch> and :sha-<commit>, as a push does.
+  workflow_dispatch:
 
 env:
   # ghcr namespace must be the OWNING ORG (alkem-io). `alkemio` is a different
@@ -32,7 +35,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Log in to ghcr.io
-        if: github.event_name == 'push'
+        if: github.event_name != 'release'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io

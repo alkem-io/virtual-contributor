@@ -41,7 +41,7 @@ async def test_invoker_setup_retains_evaluation_context_capture(monkeypatch) -> 
     monkeypatch.setattr(
         "evaluation.pipeline_invoker.PluginRegistry.discover", lambda self, name: Plugin
     )
-    invoker = PipelineInvoker("generic", BaseConfig(llm_base_url="http://local"))
+    invoker = PipelineInvoker("generic", BaseConfig(llm_base_url="http://local", messaging_transport="rabbitmq"))
     await invoker.setup()
     assert isinstance(invoker._tracing_store, TracingKnowledgeStore)
     await invoker._tracing_store.query("knowledge", ["question"])
@@ -71,7 +71,7 @@ async def test_invoker_wires_hierarchy_settings_to_expert(monkeypatch) -> None:
     invoker = PipelineInvoker(
         "expert", BaseConfig(
             llm_base_url="http://local", expert_hierarchical_retrieval_enabled=True,
-            expert_hierarchy_max_branches=2, expert_hierarchy_display_names_enabled=True,
+            expert_hierarchy_max_branches=2, expert_hierarchy_display_names_enabled=True, messaging_transport="rabbitmq",
         ),
     )
     await invoker.setup()
@@ -121,7 +121,7 @@ async def _build_nondefault_expert_invoker(monkeypatch):
         query_rewrite_gating_enabled=True,
         routing_complex_context_chars=12_000,
         answering_llm_temperature=0.2, vector_db_distance_fn="l2",
-        embeddings_model_name="sentinel-embedding",
+        embeddings_model_name="sentinel-embedding", messaging_transport="rabbitmq",
     )
     invoker = PipelineInvoker("expert", config)
     await invoker.setup()
@@ -151,6 +151,7 @@ def test_effective_composition_fingerprint_is_stable_and_redacted() -> None:
         plugin_type="expert", llm_base_url="http://local", expert_min_score=0.1,
         hybrid_retrieval_enabled=True, rerank_enabled=True, rerank_top_k=4,
         embeddings_model_name="approved-model", vector_db_distance_fn="l2",
+        messaging_transport="rabbitmq",
     )
     flat = BaseConfig(**shared)
     hierarchy = BaseConfig(**shared, expert_hierarchical_retrieval_enabled=True)
@@ -179,7 +180,7 @@ async def test_production_wiring_consumes_single_resolved_v7_authority(monkeypat
         for entry in EXPERT_SELECTOR_REGISTRY.entries
     ))
     wiring = resolve_expert_composition(
-        BaseConfig(plugin_type="expert", llm_base_url="http://local"),
+        BaseConfig(plugin_type="expert", llm_base_url="http://local", messaging_transport="rabbitmq"),
         selector_registry=registry,
     )
     container = Container()
@@ -210,7 +211,7 @@ async def test_evaluation_wiring_consumes_single_resolved_v7_authority(monkeypat
         container.register(KnowledgeStorePort, Store())
     monkeypatch.setattr("main._create_adapters", adapters)
     monkeypatch.setattr("evaluation.pipeline_invoker.PluginRegistry.discover", lambda *_: Plugin)
-    invoker = PipelineInvoker("expert", BaseConfig(llm_base_url="http://local"))
+    invoker = PipelineInvoker("expert", BaseConfig(llm_base_url="http://local", messaging_transport="rabbitmq"))
     await invoker.setup()
     assert invoker._expert_composition is not None
     assert invoker._expert_composition.embeddings_model_name == "qwen3-embedding-8b"

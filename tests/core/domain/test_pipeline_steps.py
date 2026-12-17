@@ -1881,8 +1881,8 @@ class TestBoKSummaryStepDedup:
 
 
 class TestBoKSummaryStepEmptyCorpusCleanup:
-    async def test_bok_summary_orphaned_on_empty_corpus(self):
-        """When all docs removed (empty corpus), BoK summary is marked for cleanup."""
+    async def test_empty_corpus_does_not_generate_summary(self):
+        """Summary generation leaves empty-snapshot cleanup to change detection."""
         llm = MockLLMPort(response="BoK overview")
         ctx = PipelineContext(
             collection_name="test",
@@ -1894,7 +1894,7 @@ class TestBoKSummaryStepEmptyCorpusCleanup:
 
         await BodyOfKnowledgeSummaryStep(llm_port=llm).execute(ctx)
 
-        assert "body-of-knowledge-summary-0" in ctx.orphan_ids
+        assert ctx.orphan_ids == set()
         # No BoK summary chunk should be generated
         bok = [c for c in ctx.chunks if c.metadata.document_id == "body-of-knowledge-summary"]
         assert len(bok) == 0
@@ -2760,8 +2760,8 @@ class TestBoKSummaryStepBatchedMode:
         bok_chunks = [c for c in ctx.chunks if c.metadata.document_id == "body-of-knowledge-summary"]
         assert len(bok_chunks) == 1
 
-    async def test_empty_corpus_cleanup_in_batched_mode(self):
-        """When raw_chunks_by_doc is empty and removals exist, BoK is marked for cleanup."""
+    async def test_empty_batched_corpus_does_not_generate_summary(self):
+        """No raw chunks means there is no corpus summary to generate."""
         llm = MockLLMPort()
         ctx = PipelineContext(
             collection_name="test",
@@ -2773,7 +2773,7 @@ class TestBoKSummaryStepBatchedMode:
         step = BodyOfKnowledgeSummaryStep(llm_port=llm)
         await step.execute(ctx)
 
-        assert "body-of-knowledge-summary-0" in ctx.orphan_ids
+        assert ctx.orphan_ids == set()
 
 
 # ---------------------------------------------------------------------------
@@ -3936,3 +3936,254 @@ class TestRetrievalPredicateShape:
 
         assert CONTENT_EMBEDDING_TYPES != {EMBEDDING_TYPE_CHUNK}
         assert EMBEDDING_TYPE_OVERVIEW in CONTENT_EMBEDDING_TYPES
+
+
+async def test_empty_snapshot_deletes_each_stored_entry_once():
+    from unittest.mock import AsyncMock
+
+    store = MockKnowledgeStorePort()
+    await store.ingest(
+        'test', ['First content', 'Second content', 'Corpus summary'],
+        [{'documentId': 'doc-1', 'embeddingType': 'chunk'},
+         {'documentId': 'doc-2', 'embeddingType': 'overview'},
+         {'documentId': 'body-of-knowledge-summary', 'embeddingType': 'summary'}],
+        ['first', 'second', 'summary'],
+    )
+    store.delete = AsyncMock(wraps=store.delete)
+    engine = IngestEngine(steps=[ChangeDetectionStep(store), OrphanCleanupStep(store)])
+
+    result = await engine.run([], 'test')
+
+    assert store.collections['test'] == []
+    assert result.chunks_deleted == 3
+    store.delete.assert_awaited_once()
+    assert store.delete.call_args.kwargs['collection'] == 'test'
+    assert set(store.delete.call_args.kwargs['ids']) == {'first', 'second', 'summary'}
+
+
+@pytest.mark.parametrize('failed_batch', [None, 1])
+async def test_large_empty_snapshot_cleanup_uses_bounded_batches(failed_batch):
+    class BoundedDeleteStore(MockKnowledgeStorePort):
+        def __init__(self):
+            super().__init__()
+            self.delete_batches = []
+            self.successful_ids = set()
+
+        async def delete(self, collection, ids=None, where=None):
+            assert where is None
+            assert ids is not None and 0 < len(ids) <= 50
+            batch_number = len(self.delete_batches)
+            self.delete_batches.append(list(ids))
+            if batch_number == failed_batch:
+                raise RuntimeError('delete unavailable')
+            await super().delete(collection, ids=ids)
+            self.successful_ids.update(ids)
+
+    store = BoundedDeleteStore()
+    ids = [f'orphan-{i:04d}' for i in range(2503)]
+    await store.ingest(
+        'large', ['old'] * len(ids),
+        [{'documentId': f'doc-{i}', 'embeddingType': 'summary' if i % 2 else 'chunk'}
+         for i in range(len(ids))], ids,
+    )
+    engine = IngestEngine(steps=[ChangeDetectionStep(store), OrphanCleanupStep(store)])
+
+    result = await engine.run([], 'large')
+
+    assert [item for batch in store.delete_batches for item in batch] == ids
+    assert result.chunks_deleted == len(store.successful_ids)
+    assert result.chunks_deleted > 0
+    assert {row['id'] for row in store.collections['large']} == set(ids) - store.successful_ids
+    assert result.success is (failed_batch is None)
+    if failed_batch is not None:
+        assert len(result.errors) == 1
+        assert 'delete unavailable' in result.errors[0]
+
+    store.delete_batches.clear()
+    empty = await engine.run([], 'already-empty')
+    assert empty.success
+    assert empty.chunks_deleted == 0
+    assert store.delete_batches == []
+
+
+class _ScanCountingStore(MockKnowledgeStorePort):
+    def __init__(self):
+        super().__init__()
+        self.scans = []
+        self.document_reads = []
+        self.delete_calls = []
+        self.fail_scan = set()
+        self.fail_document = set()
+
+    async def get(self, collection, ids=None, where=None, include=None):
+        await asyncio.sleep(0)
+        if ids is None and where is None:
+            self.scans.append(collection)
+            if collection in self.fail_scan:
+                self.fail_scan.remove(collection)
+                raise RuntimeError('metadata scan unavailable')
+        elif where is not None:
+            doc_id = where.get('documentId')
+            self.document_reads.append((collection, doc_id))
+            if doc_id in self.fail_document:
+                self.fail_document.remove(doc_id)
+                raise RuntimeError('document read unavailable')
+        return await super().get(collection, ids=ids, where=where, include=include)
+
+    async def delete(self, collection, ids=None, where=None):
+        self.delete_calls.append((collection, ids, where))
+        await super().delete(collection, ids=ids, where=where)
+
+
+def _scanned_pipeline(store, batch_size=5):
+    llm = MockLLMPort()
+    embeddings = MockEmbeddingsPort()
+    return IngestEngine(
+        batch_steps=[ChunkStep(), ContentHashStep(), ChangeDetectionStep(store),
+                     DocumentSummaryStep(llm, chunk_threshold=2), EmbedStep(embeddings), StoreStep(store)],
+        finalize_steps=[BodyOfKnowledgeSummaryStep(llm, knowledge_store_port=store),
+                        EmbedStep(embeddings), StoreStep(store), OrphanCleanupStep(store)],
+        batch_size=batch_size,
+    )
+
+
+@pytest.mark.parametrize('batch_size', [1, 5, 50])
+async def test_batched_change_detection_scans_once_and_preserves_document_decisions(batch_size):
+    store = _ScanCountingStore()
+    engine = _scanned_pipeline(store, batch_size)
+    docs = [_make_doc(f'Content {i}', f'doc-{i}') for i in range(12)]
+    assert (await engine.run([*docs, _make_doc('Removed', 'gone')], 'test')).success
+    await store.ingest(
+        'test', ['Keep summary', 'Stale summary', 'Removed summary'],
+        [{'documentId': f'{doc_id}-summary', 'embeddingType': 'summary'}
+         for doc_id in ['doc-0', 'doc-8', 'gone']],
+        ['doc-0-summary-0', 'doc-8-summary-0', 'gone-summary-0'],
+    )
+    old_hashes = {row['id'] for row in store.collections['test']
+                  if row['metadata']['documentId'] in {'doc-1', 'doc-8', 'doc-11'}}
+    for i in [1, 8, 11]:
+        docs[i] = _make_doc(f'Updated {i}', f'doc-{i}')
+    store.scans.clear()
+    store.document_reads.clear()
+
+    result = await engine.run(docs, 'test')
+
+    assert result.success
+    assert store.scans == ['test']
+    assert store.document_reads == [('test', f'doc-{i}') for i in range(12)]
+    assert result.chunks_skipped == 9
+    assert result.chunks_stored == 4  # Three changed passages and the corpus summary.
+    rows = store.collections['test']
+    assert old_hashes.isdisjoint(row['id'] for row in rows)
+    assert {row['metadata']['documentId'] for row in rows} == {
+        *(f'doc-{i}' for i in range(12)), 'doc-0-summary', 'body-of-knowledge-summary',
+    }
+
+    repeated = await engine.run(docs, 'test')
+
+    assert repeated.success
+    assert repeated.chunks_skipped == 12
+    assert repeated.chunks_stored == 0
+    assert store.scans == ['test', 'test']
+    assert store.document_reads[-13:] == [
+        *(('test', f'doc-{i}') for i in range(12)), ('test', 'body-of-knowledge-summary'),
+    ]
+
+
+async def test_batched_change_detection_scan_is_isolated_between_concurrent_runs():
+    store = _ScanCountingStore()
+    engine = _scanned_pipeline(store)
+    first = [_make_doc(f'First {i}', f'first-{i}') for i in range(12)]
+    second = [_make_doc(f'Second {i}', f'second-{i}') for i in range(7)]
+    await store.ingest('empty', ['Old summary'],
+                       [{'documentId': 'body-of-knowledge-summary', 'embeddingType': 'summary'}], ['summary'])
+
+    results = await asyncio.gather(engine.run(first, 'first'), engine.run(second, 'second'),
+                                   engine.run([], 'empty'))
+
+    assert all(result.success for result in results)
+    assert sorted(store.scans) == ['empty', 'first', 'second']
+    assert store.collections['empty'] == []
+    assert results[2].chunks_deleted == 1
+    assert {row['metadata']['documentId'] for row in store.collections['first']} == {
+        *(f'first-{i}' for i in range(12)), 'body-of-knowledge-summary',
+    }
+    assert {row['metadata']['documentId'] for row in store.collections['second']} == {
+        *(f'second-{i}' for i in range(7)), 'body-of-knowledge-summary',
+    }
+
+
+@pytest.mark.parametrize('failure', ['scan', 'document'])
+async def test_batched_change_detection_failure_is_accumulated_and_next_run_rescans(failure):
+    store = _ScanCountingStore()
+    engine = _scanned_pipeline(store)
+    docs = [_make_doc(f'Content {i}', f'doc-{i}') for i in range(12)]
+    assert (await engine.run([*docs, _make_doc('Removed', 'gone')], 'test')).success
+    store.scans.clear()
+    store.document_reads.clear()
+    store.delete_calls.clear()
+    if failure == 'scan':
+        store.fail_scan.add('test')
+    else:
+        store.fail_document.add('doc-0')
+
+    result = await engine.run(docs, 'test')
+
+    assert not result.success
+    assert store.scans == ['test']
+    assert any('store read failed' in error for error in result.errors)
+    assert any('destructive step gated' in error for error in result.errors)
+    assert result.chunks_deleted == 0
+    assert store.delete_calls == []
+    assert result.chunks_skipped == 7
+    content_reads = [read for read in store.document_reads if read[1] != 'body-of-knowledge-summary']
+    assert content_reads[-7:] == [('test', f'doc-{i}') for i in range(5, 12)]
+    assert any(row['metadata']['documentId'] == 'gone' for row in store.collections['test'])
+
+    recovered = await engine.run(docs, 'test')
+
+    assert recovered.success
+    assert store.scans == ['test', 'test']
+    assert recovered.chunks_skipped == 12
+    assert store.delete_calls
+    assert not any(row['metadata']['documentId'] == 'gone' for row in store.collections['test'])
+
+
+@pytest.mark.parametrize('metadata', [
+    None, [], [{'documentId': 'other'}], [{}, {}],
+    [{'documentId': ''}, {'documentId': 'other'}],
+])
+async def test_incomplete_collection_metadata_keeps_per_document_reads(metadata):
+    from core.ports.knowledge_store import GetResult
+
+    store = _ScanCountingStore()
+    get = store.get
+
+    async def incomplete_scan(collection, ids=None, where=None, include=None):
+        if ids is None and where is None:
+            return GetResult(ids=['first', 'second'], metadatas=metadata)
+        return await get(collection, ids=ids, where=where, include=include)
+
+    store.get = incomplete_scan
+    result = await _scanned_pipeline(store, batch_size=1).run(
+        [_make_doc('First', 'doc-1'), _make_doc('Second', 'doc-2')], 'legacy',
+    )
+
+    assert result.success
+    assert store.document_reads == [('legacy', 'doc-1'), ('legacy', 'doc-2')]
+
+
+async def test_complete_metadata_skips_absent_sources_but_reads_existing_sources():
+    store = _ScanCountingStore()
+    engine = _scanned_pipeline(store, batch_size=1)
+    original = _make_doc('Unchanged', 'existing')
+    assert (await engine.run([original], 'legacy')).success
+    store.document_reads.clear()
+    result = await engine.run([original, _make_doc('New', 'new')], 'legacy')
+
+    assert result.success
+    assert result.chunks_skipped == 1
+    assert store.document_reads == [('legacy', 'existing')]
+    assert {row['metadata']['documentId'] for row in store.collections['legacy']} == {
+        'existing', 'new', 'body-of-knowledge-summary',
+    }

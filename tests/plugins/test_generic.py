@@ -68,3 +68,28 @@ class TestGenericPlugin:
     async def test_startup_shutdown(self, plugin):
         await plugin.startup()
         await plugin.shutdown()
+
+    @pytest.mark.parametrize('configured', [False, True])
+    async def test_plain_conversation_never_touches_optional_store(self, configured):
+        class UnreachableStore:
+            _embeddings = object()
+
+            async def query(self, *args, **kwargs):
+                raise AssertionError('plain conversation must not query the store')
+
+        llm = MockLLMPort(response='Plain answer')
+        plugin = GenericPlugin(
+            llm=llm,
+            knowledge_store=UnreachableStore() if configured else None,
+            local_history=True,
+        )
+        result = await plugin.handle(make_input(message='Hello', history=[
+            {'role': 'human', 'content': 'Earlier question'},
+            {'role': 'assistant', 'content': 'Earlier answer'},
+        ]))
+        assert result.result == 'Plain answer'
+        assert llm.calls == [[
+            {'role': 'human', 'content': 'Earlier question'},
+            {'role': 'assistant', 'content': 'Earlier answer'},
+            {'role': 'human', 'content': 'Hello'},
+        ]]

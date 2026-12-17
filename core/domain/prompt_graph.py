@@ -12,6 +12,7 @@ from langgraph.graph import StateGraph, END, START
 from pydantic import BaseModel
 
 from core.domain.prompts_shared import INTER_BLOCK_SEPARATOR
+from core.failure_reason import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,7 @@ _MAX_GRAPH_EDGES = 100
 _GRAPH_RECURSION_LIMIT = 50
 
 
-class PromptGraphConfigError(ValueError):
+class PromptGraphConfigError(ConfigurationError):
     """A prompt-graph JSON definition is malformed or unsatisfiable.
 
     Raised at parse time (unknown node type, out-of-range ``n_results``,

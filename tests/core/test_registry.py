@@ -85,3 +85,9 @@ class TestPluginRegistry:
         registry = PluginRegistry()
         registry.discover("expert")
         assert "expert" in registry.list_plugins()
+
+    def test_discover_libra_flow_plugin_is_gone(self):
+        registry = PluginRegistry()
+        with pytest.raises(RegistryError, match="Cannot import"):
+            registry.discover("libra-flow")
+        assert registry.get("libra-flow") is None

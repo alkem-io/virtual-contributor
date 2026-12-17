@@ -36,6 +36,7 @@ class MessageBearingIngestWebsite(IngestWebsite):
 def _config(**values: object) -> BaseConfig:
     return BaseConfig(
         llm_base_url="http://local-model",
+        messaging_transport="rabbitmq",
         tracing_enabled=True,
         tracing_otlp_endpoint="http://collector.internal/v1/traces",
         **values,

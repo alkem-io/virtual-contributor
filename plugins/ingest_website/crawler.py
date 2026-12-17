@@ -39,9 +39,23 @@ def _normalize_url(url: str) -> str:
     return normalized._replace(path=path).geturl()
 
 
+def _site_netloc(netloc: str) -> str:
+    """Treat a ``www.`` host as the same site as its apex, preserving userinfo."""
+    if "@" in netloc:
+        return netloc
+    return netloc.removeprefix("www.")
+
+
 def _is_same_domain(base_url: str, url: str) -> bool:
-    """Check if URL belongs to the same domain as base."""
-    return urlparse(base_url).netloc == urlparse(url).netloc
+    """Check if URL belongs to the same site as base."""
+    return _site_netloc(urlparse(base_url).netloc) == _site_netloc(urlparse(url).netloc)
+
+
+def _visit_key(url: str) -> str:
+    """Return the normalized URL with the site's ``www.`` alias removed."""
+    normalized = _normalize_url(url)
+    parsed = urlparse(normalized)
+    return parsed._replace(netloc=_site_netloc(parsed.netloc)).geturl()
 
 
 def _should_skip_url(url: str) -> bool:
@@ -57,6 +71,8 @@ class CrawlError(Exception):
 async def crawl(
     base_url: str,
     page_limit: int = 20,
+    *,
+    require_complete: bool = False,
 ) -> list[dict]:
     """Crawl a website recursively within domain boundaries.
 
@@ -74,6 +90,8 @@ async def crawl(
             urlparse(base_url).scheme.lower(),
             decision.host,
         )
+        if require_complete:
+            raise CrawlError("Website root was refused")
         return []
 
     visited: set[str] = set()
@@ -85,14 +103,15 @@ async def crawl(
         url = queue.pop(0)
         normalized = _normalize_url(url)
 
-        if normalized in visited:
+        visit_key = _visit_key(normalized)
+        if visit_key in visited:
             continue
         if _should_skip_url(normalized):
             continue
         if not _is_same_domain(base_url, normalized):
             continue
 
-        visited.add(normalized)
+        visited.add(visit_key)
 
         result = await guarded_fetch(
             normalized,
@@ -102,6 +121,19 @@ async def crawl(
             redirect_policy=lambda target: _is_same_domain(base_url, target),
         )
         if result.body is None:
+            if (
+                require_complete
+                and not is_first_request
+                and result.status_code in (404, 410)
+            ):
+                logger.warning(
+                    "Skipping missing page %s: HTTP %s",
+                    normalized,
+                    result.status_code,
+                )
+                continue
+            if require_complete:
+                raise CrawlError("Website snapshot contains an unread page")
             if is_first_request and result.reason is RefusalCategory.TRANSPORT and result.status_code is None:
                 raise CrawlError(
                     f"Failed to reach base URL {normalized}: {result.error_type or 'transport error'}"
@@ -114,10 +146,11 @@ async def crawl(
         html = result.body.decode("utf-8", errors="replace")
         # The guarded executor returns the validated final redirect target.
         final_url = _normalize_url(result.url)
-        if final_url != normalized:
-            if final_url in visited:
+        final_key = _visit_key(final_url)
+        if final_key != visit_key:
+            if final_key in visited:
                 continue
-            visited.add(final_url)
+            visited.add(final_key)
         results.append({"url": final_url, "html": html})
 
         # Extract links, resolved against the post-redirect URL so relative
@@ -131,13 +164,16 @@ async def crawl(
             full_url = urljoin(result.url, href)
             full_normalized = _normalize_url(full_url)
             if (
-                full_normalized not in visited
+                _visit_key(full_normalized) not in visited
                 and _is_same_domain(base_url, full_normalized)
                 and not _should_skip_url(full_normalized)
             ):
                 queue.append(full_normalized)
 
         is_first_request = False
+
+    if require_complete and any(_visit_key(url) not in visited for url in queue):
+        raise CrawlError("Website snapshot exceeds page limit")
 
     logger.info("Crawled %d pages from %s", len(results), base_url)
     return results

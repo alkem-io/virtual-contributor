@@ -16,6 +16,9 @@ from core.domain.pipeline import (
     OrphanCleanupStep,
     StoreStep,
 )
+from core.domain.ingest_pipeline import Document, DocumentMetadata
+from core.events.ingestion import CoreSpaceIngestion
+from core.failure_reason import classify_failure_reason
 from core.events.ingest_space import (
     ErrorDetail,
     IngestBodyOfKnowledge,
@@ -76,39 +79,20 @@ class IngestSpacePlugin:
             bok_id = event.body_of_knowledge_id
             collection_name = f"{bok_id}-{event.purpose}"
 
-            # Fetch space tree BEFORE deleting the old collection
-            if self._graphql_client is None:
-                raise RuntimeError("GraphQL client not configured")
+            if isinstance(event, CoreSpaceIngestion):
+                documents = [
+                    Document(content=d.content, metadata=DocumentMetadata(
+                        document_id=d.id, title=d.title, source=d.source, type=d.type,
+                    ))
+                    for d in event.documents if d.content.strip()
+                ]
+            else:
+                if self._graphql_client is None:
+                    raise RuntimeError("GraphQL client not configured")
+                from plugins.ingest_space.space_reader import read_body_of_knowledge
 
-            from plugins.ingest_space.space_reader import read_body_of_knowledge
-            logger.info(
-                "Ingesting BoK %s (type=%s, purpose=%s)",
-                bok_id, event.type, event.purpose,
-            )
-            documents = await read_body_of_knowledge(
-                self._graphql_client, bok_id, event.type,
-            )
-
-            if not documents:
-                # Fetch succeeded but returned zero documents — run cleanup
-                # pipeline to remove any previously stored chunks.
-                logger.info(
-                    "BoK %s returned zero documents; running cleanup pipeline for collection %s",
-                    bok_id,
-                    collection_name,
-                )
-                cleanup_engine = IngestEngine(steps=[
-                    ChangeDetectionStep(knowledge_store_port=self._knowledge_store),
-                    OrphanCleanupStep(knowledge_store_port=self._knowledge_store),
-                ])
-                cleanup_result = await cleanup_engine.run([], collection_name)
-                return IngestBodyOfKnowledgeResult(
-                    body_of_knowledge_id=bok_id,
-                    type=event.type,
-                    purpose=event.purpose,
-                    persona_id=event.persona_id,
-                    result="success" if cleanup_result.success else "failure",
-                    error=ErrorDetail(message="; ".join(cleanup_result.errors)) if cleanup_result.errors else None,
+                documents = await read_body_of_knowledge(
+                    self._graphql_client, bok_id, event.type,
                 )
 
             # Run ingest pipeline in batched mode
@@ -155,7 +139,7 @@ class IngestSpacePlugin:
             )
             result = await engine.run(documents, collection_name)
 
-            return IngestBodyOfKnowledgeResult(
+            outcome = IngestBodyOfKnowledgeResult(
                 body_of_knowledge_id=bok_id,
                 type=event.type,
                 purpose=event.purpose,
@@ -163,10 +147,13 @@ class IngestSpacePlugin:
                 result="success" if result.success else "failure",
                 error=ErrorDetail(message="; ".join(result.errors)) if result.errors else None,
             )
+            if not result.success:
+                outcome._failure_reason = result.failure_reason or classify_failure_reason(None)
+            return outcome
 
         except Exception as exc:
             logger.exception("BoK ingestion failed: %s", exc)
-            return IngestBodyOfKnowledgeResult(
+            outcome = IngestBodyOfKnowledgeResult(
                 body_of_knowledge_id=event.body_of_knowledge_id,
                 type=event.type,
                 purpose=event.purpose,
@@ -174,3 +161,5 @@ class IngestSpacePlugin:
                 result="failure",
                 error=ErrorDetail(message=str(exc)),
             )
+            outcome._failure_reason = classify_failure_reason(exc)
+            return outcome

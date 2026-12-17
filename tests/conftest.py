@@ -362,7 +362,7 @@ def traced_exporter():
     config = BaseConfig(
         llm_base_url="http://local-model",
         tracing_enabled=True,
-        tracing_otlp_endpoint="http://collector.internal/v1/traces",
+        tracing_otlp_endpoint="http://collector.internal/v1/traces", messaging_transport="rabbitmq",
     )
     configure_tracing(config, span_exporter=exporter)
     try:
@@ -380,5 +380,5 @@ def traced_config():
         llm_base_url="http://local-model",
         tracing_enabled=True,
         tracing_otlp_endpoint="http://collector.internal/v1/traces",
-        tracing_content_max_chars=100,
+        tracing_content_max_chars=100, messaging_transport="rabbitmq",
     )

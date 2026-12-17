@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from core.events.base import EventBase
 
@@ -93,6 +93,10 @@ class Input(EventBase):
     body_of_knowledge_id: str | None = Field(
         default=None, alias="bodyOfKnowledgeID"
     )
+    knowledge_revision: str | None = Field(
+        default=None, alias="knowledgeRevision", strict=True,
+        pattern=r"^[a-f0-9]{64}$", repr=False, exclude=True,
+    )
     context_id: str = Field(default="", alias="contextID")
     history: list[HistoryItem] = Field(default_factory=list)
     external_metadata: ExternalMetadata | None = Field(
@@ -110,3 +114,10 @@ class Input(EventBase):
     )
     prompt: list[str] | None = None
     prompt_graph: dict | None = Field(default=None, alias="promptGraph")
+
+    @field_validator("knowledge_revision")
+    @classmethod
+    def revision_not_null(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("knowledge revision must be a digest")
+        return value

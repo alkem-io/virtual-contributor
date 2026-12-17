@@ -7,6 +7,7 @@ from typing import Any
 
 from core.adapters.langchain_llm import LangChainLLMAdapter
 from core.config import BaseConfig, LLMProvider
+from core.failure_reason import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +17,14 @@ DEFAULT_MODELS: dict[LLMProvider, str] = {
     LLMProvider.openai: "gpt-4o",
     LLMProvider.anthropic: "claude-sonnet-4-6",
 }
+
+
+def phoenix_openai_model(model: str | None) -> str:
+    """Resolve Phoenix's provider default and reject legacy enum labels."""
+    model = model or "gpt-6-luna"
+    if not model.startswith("ft:") and ("_" in model or model != model.lower()):
+        raise ConfigurationError("OpenAI model must be a provider API identifier")
+    return model
 
 
 def _get_model_class(provider: LLMProvider) -> type:

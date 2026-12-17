@@ -196,7 +196,7 @@ virtual-contributor/
 ├── Dockerfile                         # Distroless build: 3.13-slim-trixie builder -> distroless/python3-debian13
 ├── docker/
 │   ├── native-imports.py              # Derives native-extension modules from poetry.lock
-│   └── image-verify.sh                # Persisted regression: structure, interpreter match, imports, 6-plugin matrix
+│   └── image-verify.sh                # Persisted regression: structure, interpreter match, imports, legacy-transport 6-plugin matrix
 ├── docker-compose.yaml                # All services from one image
 ├── poetry.lock                        # Committed — lock-only installs, `poetry check --lock` gated
 ├── pyproject.toml                     # Poetry config + test/coverage settings
@@ -230,7 +230,7 @@ cp .env.example .env
 PLUGIN_TYPE=generic poetry run python main.py
 ```
 
-The process loads config from environment variables, discovers the plugin specified by `PLUGIN_TYPE`, wires adapter dependencies via the IoC container, and starts consuming from the configured RabbitMQ queue.
+The process loads config from environment variables, discovers the plugin specified by `PLUGIN_TYPE`, wires adapter dependencies via the IoC container, and starts consuming from the selected transport.
 
 ### Run all plugins with Docker Compose
 
@@ -242,7 +242,7 @@ docker build -t alkemio/virtual-contributor .
 docker-compose up
 ```
 
-Each plugin runs in its own container from the same image, differentiated only by the `PLUGIN_TYPE` environment variable.
+Each plugin runs in its own container from the same image, differentiated only by the `PLUGIN_TYPE` environment variable. The compose stack runs the legacy RabbitMQ transport and sets `MESSAGING_TRANSPORT=rabbitmq` explicitly.
 
 ### Health checks
 
@@ -253,12 +253,16 @@ curl http://localhost:8080/readyz    # Readiness probe (RabbitMQ + plugin status
 
 ## Configuration
 
-Generic virtual contributors can use Phoenix's JetStream transport. Set
-`PLUGIN_TYPE=generic`, `MESSAGING_TRANSPORT=jetstream`, `NATS_URL`, and
-`CORE_INTERNAL_URL` (the private, plain HTTP/2 Core listener). The engine reads
-the input for each invocation from that listener and publishes its completion
-on `alkemio.ai.engine.completion`. Broker commands contain invocation and
-message references. RabbitMQ remains the default transport.
+JetStream is the default transport; RabbitMQ is kept for legacy deployments.
+All six workers (`generic`, `expert`, `guidance`, `openai-assistant`,
+`ingest-space` and `ingest-website`) use JetStream with `NATS_URL` and
+`CORE_INTERNAL_URL`. Each worker uses its own subject and durable consumer;
+generic retains `vc-engine-generic`. A deployment using the legacy transport
+must set `MESSAGING_TRANSPORT=rabbitmq`. The workshop is the graph in
+`docs/prompt-graphs/workshop-design.json` saved on a generic contributor. See
+[Phoenix workers](docs/phoenix-workers.md) for exact environment settings, query
+and ingestion contracts, Responses migration, workshop graph configuration and
+rollout prerequisites.
 
 All configuration is via environment variables (or `.env` file). See `.env.example` for a complete reference.
 
@@ -484,7 +488,7 @@ verdict, not for fetching it.
 | `BATCH_SIZE` | `20` | Embedding batch size |
 | `SUMMARY_LENGTH` | `2500` | Max summary length |
 | `SUMMARY_CHUNK_THRESHOLD` | `4` | Minimum chunks to trigger summarization |
-| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl (ingest-website) |
+| `PROCESS_PAGES_LIMIT` | `20` | Max pages to crawl (ingest-website on JetStream; the RabbitMQ worker always crawls 20) |
 
 ### Backward Compatibility
 
@@ -517,7 +521,7 @@ Multi-collection RAG that queries three Alkemio knowledge bases in parallel (`al
 
 ### OpenAI Assistant (`PLUGIN_TYPE=openai-assistant`)
 
-Wraps the OpenAI Assistants API with thread and run management. Requires per-request `external_config` with `api_key` and `assistant_id`. Creates or resumes threads (via `thread_id` in `external_metadata`), adds messages, polls runs to completion, and returns the answer with thread ID for conversation continuity.
+On Phoenix, uses the Responses API with saved instructions and local history; see [configuration and migration](docs/phoenix-workers.md#query-configuration). On RabbitMQ, wraps the OpenAI Assistants API with thread and run management. Requires per-request `external_config` with `api_key` and `assistant_id`. Creates or resumes threads (via `thread_id` in `external_metadata`), adds messages, polls runs to completion, and returns the answer with thread ID for conversation continuity.
 
 ### Ingest Website (`PLUGIN_TYPE=ingest-website`)
 
@@ -592,8 +596,10 @@ docker build -t alkemio/virtual-contributor .
 
 # Persisted regression (US3 contract `vc-runtime-image`): structure, interpreter
 # match, every native-extension import from poetry.lock, and a live six-plugin
-# start matrix (expert, generic, guidance, openai-assistant, ingest_website,
-# ingest_space) against RabbitMQ + ChromaDB.
+# start matrix for the legacy RabbitMQ transport (expert, generic, guidance,
+# openai-assistant, ingest_website, ingest_space) against RabbitMQ + ChromaDB.
+# The JetStream roles' start and shutdown, and refusal of the retired role, are
+# verified by the cross-service image check in the workspace specification.
 docker/image-verify.sh alkemio/virtual-contributor
 ```
 

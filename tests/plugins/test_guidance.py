@@ -298,3 +298,38 @@ class TestGuidancePlugin:
         # ...and the summary/overview content never reached the prompt:
         prompt = plugin._llm.calls[-1][0]["content"]
         assert "document summary" not in prompt
+
+
+@pytest.mark.parametrize('hybrid', [False, True])
+@pytest.mark.parametrize('failure', [TimeoutError, RuntimeError])
+async def test_phoenix_required_retrieval_failure_reaches_delivery_completion(hybrid, failure):
+    import json
+    import httpx
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from core.adapters.index_versions import GUIDANCE_GROUP, IndexVersions
+    from core.adapters.jetstream import JetStreamEngine
+    from tests.core.test_index_versions import MemoryKV
+    from tests.core.test_jetstream_ownership import admitted, command
+
+    llm, store = MockLLMPort(response='Unfounded answer'), MockKnowledgeStorePort()
+    store.query = AsyncMock(side_effect=failure('dependency failed'))
+    settings = SimpleNamespace(hybrid_retrieval_enabled=hybrid, hybrid_dense_weight=1.,
+                               hybrid_lexical_weight=1., hybrid_rrf_k=60,
+                               hybrid_max_terms=10, hybrid_min_term_len=3)
+    plugin = GuidancePlugin(llm, store, local_history=True, hybrid_config=settings)
+    versions = IndexVersions(MemoryKV())
+    claim = await versions.claim(GUIDANCE_GROUP, (1, 1), 30)
+    await versions.activate(claim)
+    worker = JetStreamEngine('nats://test', 'http://core.test', 5, 'guidance')
+    worker.index_versions = versions
+    worker.connection = Mock()
+    publish = worker.connection.jetstream.return_value.publish = AsyncMock()
+    message = command('guidance')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _r: httpx.Response(200, json=admitted('guidance')),
+    )) as client:
+        await worker.deliver(client, message, plugin.handle)
+    assert json.loads(publish.call_args.args[1])['failed'] is True
+    assert llm.calls == []
+    message.ack_sync.assert_awaited_once()
