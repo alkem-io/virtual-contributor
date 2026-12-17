@@ -79,7 +79,7 @@ class TestMessagingTransport:
         for name in ("MESSAGING_TRANSPORT", "NATS_URL", "CORE_INTERNAL_URL"):
             monkeypatch.delenv(name, raising=False)
         with pytest.raises(ValueError) as excinfo:
-            BaseConfig(_env_file=None, llm_api_key="key", plugin_type="libra-flow")
+            BaseConfig(_env_file=None, llm_api_key="key", plugin_type="custom-legacy")
         message = str(excinfo.value)
         assert "NATS_URL" in message
         assert "CORE_INTERNAL_URL" in message
@@ -89,7 +89,7 @@ class TestMessagingTransport:
     def test_rabbitmq_set_explicitly_selects_legacy_transport(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("PLUGIN_TYPE", "libra-flow")
+        monkeypatch.setenv("PLUGIN_TYPE", "generic")
         monkeypatch.setenv("MESSAGING_TRANSPORT", "rabbitmq")
         monkeypatch.delenv("NATS_URL", raising=False)
         monkeypatch.delenv("CORE_INTERNAL_URL", raising=False)
@@ -477,13 +477,24 @@ def test_jetstream_rejects_noncanonical_plugin_role(role):
                    nats_url='nats://test', core_internal_url='http://core.test')
 
 
-def test_jetstream_refuses_retired_libra_flow_role():
+@pytest.mark.parametrize(
+    'transport',
+    [None, 'rabbitmq', 'jetstream'],
+    ids=['default-jetstream', 'rabbitmq', 'explicit-jetstream'],
+)
+def test_libra_flow_plugin_type_is_refused_on_every_transport(monkeypatch, transport):
+    for name in ('MESSAGING_TRANSPORT', 'NATS_URL', 'CORE_INTERNAL_URL'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('PLUGIN_TYPE', 'libra-flow')
+    monkeypatch.setenv('LLM_API_KEY', 'test')
+    if transport is not None:
+        monkeypatch.setenv('MESSAGING_TRANSPORT', transport)
     with pytest.raises(ValueError) as excinfo:
-        BaseConfig(plugin_type='libra-flow', messaging_transport='jetstream', llm_api_key='test',
-                   nats_url='nats://test', core_internal_url='http://core.test')
+        BaseConfig(_env_file=None)
     message = str(excinfo.value)
     assert "Unsupported PLUGIN_TYPE 'libra-flow'" in message
-    assert 'the workshop flow now runs on the generic role with a saved prompt graph' in message
+    assert 'the workshop flow runs on the generic role with a saved prompt graph' in message
+    assert 'MESSAGING_TRANSPORT=rabbitmq' not in message
 
 
 def test_jetstream_has_exactly_six_worker_roles():

@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from core.events.response import Response
+from core.registry import PluginRegistry
 from plugins.generic.plugin import GenericPlugin
 from tests.conftest import MockKnowledgeStorePort, make_input
 
@@ -402,3 +403,75 @@ class TestWorkshopPayloadRecovery:
         # `ask`, which echoes the question the LLM did provide, verbatim.
         assert result.result == "How long should the workshop be?"
         assert store.query_calls == []
+
+
+class TestWorkshopPayloadMultiTurn:
+    @pytest.mark.parametrize(
+        "design",
+        ["Design: 1-2-4-All", "Design: 1-2-4-All\n" + "Detailed agenda.\n" * 1000],
+        ids=["short", "long"],
+    )
+    async def test_clarify_generate_and_refine_with_retrieval_over_several_turns(self, design):
+        plugin_class = PluginRegistry().discover("generic")
+        assert plugin_class.name == "generic"
+        store = MockKnowledgeStorePort()
+        marker = "Use 1-2-4-All for inclusive participation."
+        store.collections["workshop-knowledge"] = [
+            {"document": marker, "metadata": {"embeddingType": "chunk"}, "id": "1"},
+        ]
+        llm = _LLMAdapter(ScriptedChatModel())
+        plugin = plugin_class(llm=llm, knowledge_store=store, local_history=True)
+        graph = _load_shipped_payload()
+        ScriptedChatModel.responses = [json.dumps({
+            "role": None, "duration": None, "workshop_type": None, "purpose": None,
+            "audience_size": None, "question": "How long and how many people?",
+            "complete": False,
+        })]
+        first = await plugin.handle(make_input(
+            engine="generic", promptGraph=graph, bodyOfKnowledgeID="workshop",
+            message="Help me design a workshop.",
+        ))
+        assert first.result == "How long and how many people?"
+        assert not store.query_calls
+        history = [
+            {"role": "human", "content": "Help me design a workshop."},
+            {"role": "assistant", "content": first.result},
+        ]
+        slots = {
+            "role": "facilitator", "duration": "2 hours", "workshop_type": "online",
+            "purpose": "team building", "audience_size": 20, "question": "",
+            "complete": True,
+        }
+        ScriptedChatModel.responses = [
+            json.dumps(slots), json.dumps({"action": "generate"}), design,
+        ]
+        second = await plugin.handle(make_input(
+            engine="generic", promptGraph=graph, bodyOfKnowledgeID="workshop",
+            message="20 people online for 2 hours of team building.", history=history,
+        ))
+        assert second.result == design
+        assert marker in ScriptedChatModel.calls[-1][0].content
+        history.extend([
+            {"role": "human", "content": "20 people online for 2 hours of team building."},
+            {"role": "assistant", "content": second.result},
+        ])
+        ScriptedChatModel.responses = [
+            json.dumps(slots), json.dumps({"action": "refine"}),
+            json.dumps({"current": second.result}), "Revised: shorter 1-2-4-All",
+        ]
+        third_start = len(ScriptedChatModel.calls)
+        third = await plugin.handle(make_input(
+            engine="generic", promptGraph=graph, bodyOfKnowledgeID="workshop",
+            message="Make it shorter.", history=history,
+        ))
+        conversation = "\n".join(
+            f"{turn['role']}:\n{turn['content']}" for turn in history
+        )
+        conversation += "\nhuman:\nMake it shorter."
+        assert conversation in ScriptedChatModel.calls[third_start][0].content
+        assert third.result == "Revised: shorter 1-2-4-All"
+        assert marker in ScriptedChatModel.calls[-1][0].content
+        assert "Design: 1-2-4-All" in ScriptedChatModel.calls[-2][0].content
+        assert [call[0] for call in store.query_calls] == [
+            "workshop-knowledge", "workshop-knowledge",
+        ]

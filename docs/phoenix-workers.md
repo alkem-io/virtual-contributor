@@ -152,7 +152,7 @@ workshop knowledge. The deployed container does not read a local graph file.
 The unified graph runtime asks for missing workshop facts, then retrieves from
 `{bodyOfKnowledgeID}-knowledge` to generate or refine the design. Later turns
 supply the preceding conversation and design through local history. There is no
-dependency on a legacy Libra service.
+dependency on a legacy private service.
 
 Query completions remain on `alkemio.ai.engine.completion` with the original
 invocation/message identifiers and response threading fields. A failed or empty
@@ -436,8 +436,8 @@ Logical identity stays `{bodyOfKnowledgeId}-knowledge` for space/owned knowledge
 and the three fixed public website names above for guidance. Physical names do
 not reach clients or prompts. Each complete query handler pins its allowed
 sources before running: expert (flat, scoped and lexical), guidance's three
-sites, generic retrieval and the saved Libra Flow workshop graph all use the same
-adapter boundary. Each guidance query pins one matching group generation and one
+sites, generic retrieval and the saved workshop graph on the generic role all
+use the same adapter boundary. Each guidance query pins one matching group generation and one
 reader token for all three sites. An empty site remains empty in that generation;
 no data is copied and no query input is remapped to another logical source.
 Graph-supplied names cannot select other sources or staging generations. The mapping is task-local, including parallel retrieval arms; no

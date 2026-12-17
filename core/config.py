@@ -103,16 +103,12 @@ class BaseConfig(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
+        if self.plugin_type == "libra-flow":
+            raise ValueError(
+                "Unsupported PLUGIN_TYPE 'libra-flow': the workshop flow runs on "
+                "the generic role with a saved prompt graph."
+            )
         if self.messaging_transport == "jetstream":
-            if (
-                self.plugin_type == "libra-flow"
-                and "messaging_transport" in self.model_fields_set
-            ):
-                raise ValueError(
-                    "Unsupported PLUGIN_TYPE 'libra-flow' for MESSAGING_TRANSPORT=jetstream: "
-                    "the workshop flow now runs on the generic role with a saved prompt graph. "
-                    + _LEGACY_TRANSPORT_HELP
-                )
             if self.plugin_type not in JETSTREAM_ROLES:
                 raise ValueError(
                     f"Unsupported PLUGIN_TYPE '{self.plugin_type}' for MESSAGING_TRANSPORT=jetstream. "

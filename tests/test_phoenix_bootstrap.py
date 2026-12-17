@@ -84,7 +84,7 @@ async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypat
 
 @pytest.mark.parametrize('plugin_type', [
     'generic', 'expert', 'guidance', 'openai-assistant',
-    'ingest-space', 'ingest-website', 'libra-flow',
+    'ingest-space', 'ingest-website',
 ])
 async def test_explicit_rabbitmq_bootstrap_starts_legacy_plugins(monkeypatch, plugin_type):
     from core.adapters.rabbitmq import RabbitMQAdapter
