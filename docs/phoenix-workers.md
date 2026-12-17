@@ -129,9 +129,9 @@ empty-knowledge behavior still applies.
 Generic sends the full admitted history to the final model on
 Phoenix; RabbitMQ keeps its existing condensation path.
 
-`externalConfig.model` uses provider API identifiers such as `gpt-5.4-mini`.
+`externalConfig.model` uses provider API identifiers such as `gpt-6-luna`.
 An own `externalConfig.apiKey` selects OpenAI for generic queries; with no model
-it uses `gpt-5.4-mini`. With no own key, the platform model is used and the
+it uses `gpt-6-luna`. With no own key, the platform model is used and the
 contributor's OpenAI model option is ignored. Enum-style model labels are rejected
 before an own-key provider call.
 

@@ -362,7 +362,7 @@ async def test_own_key_requests_freeze_startup_settings_and_isolate_concurrent_s
         assert entered == [('first-fixture-key', 'First user'), ('second-fixture-key', 'Second user')]
         assert len(configs) == 2 and configs[0] is not configs[1]
         assert [(c.llm_api_key, c.llm_model) for c in configs] == [
-            ('first-fixture-key', 'gpt-5.4-mini'), ('second-fixture-key', 'gpt-4.1-mini'),
+            ('first-fixture-key', 'gpt-6-luna'), ('second-fixture-key', 'gpt-4.1-mini'),
         ]
         assert all(c.llm_provider == LLMProvider.openai and c.llm_base_url is None for c in configs)
         assert all(c.llm_temperature == .17 and c.llm_max_tokens == 77 for c in configs)

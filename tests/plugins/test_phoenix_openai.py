@@ -10,8 +10,12 @@ from plugins.openai_assistant.plugin import OpenAIAssistantPlugin
 from tests.conftest import make_input
 
 
-@pytest.mark.parametrize('model', [None, 'gpt-5.4-mini', 'gpt-5.4'])
-async def test_responses_instructions_model_history_and_client_cleanup(monkeypatch, model):
+@pytest.mark.parametrize(('model', 'expected_model'), [
+    (None, 'gpt-6-luna'),
+    ('gpt-5.4-mini', 'gpt-5.4-mini'),
+    ('gpt-6.2-sol', 'gpt-6.2-sol'),
+])
+async def test_responses_instructions_model_history_and_client_cleanup(monkeypatch, model, expected_model):
     client = Mock(close=AsyncMock())
     client.responses.create = AsyncMock(return_value=SimpleNamespace(output_text='Saved persona answer'))
     adapter = OpenAIAssistantAdapter()
@@ -28,7 +32,7 @@ async def test_responses_instructions_model_history_and_client_cleanup(monkeypat
     assert response.thread_id is None
     create_client.assert_called_once_with(api_key='own-key', timeout=300, max_retries=0)
     client.responses.create.assert_awaited_once_with(
-        model=model or 'gpt-5.4-mini', instructions='Saved instructions\n\nExtra instructions',
+        model=expected_model, instructions='Saved instructions\n\nExtra instructions',
         input=[{'role': 'user', 'content': 'Question'}, {'role': 'assistant', 'content': 'Answer'},
                {'role': 'user', 'content': 'Follow-up'}], store=False,
     )

@@ -21,7 +21,7 @@ DEFAULT_MODELS: dict[LLMProvider, str] = {
 
 def phoenix_openai_model(model: str | None) -> str:
     """Resolve Phoenix's provider default and reject legacy enum labels."""
-    model = model or "gpt-5.4-mini"
+    model = model or "gpt-6-luna"
     if not model.startswith("ft:") and ("_" in model or model != model.lower()):
         raise ConfigurationError("OpenAI model must be a provider API identifier")
     return model
