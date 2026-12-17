@@ -12,7 +12,7 @@ import pytest
 from core.config import BaseConfig
 
 #: BaseConfig requires a provider key; unrelated to this feature.
-_REQUIRED = {"llm_api_key": "test-key"}
+_REQUIRED = {"llm_api_key": "test-key", "messaging_transport": "rabbitmq"}
 
 
 class TestDefaultsReproduceDevelop:

@@ -1,7 +1,8 @@
 # Phoenix workers
 
 One container runs one worker from the unified image. `MESSAGING_TRANSPORT`
-selects the transport; its default remains `rabbitmq`. Existing RabbitMQ queue
+selects the transport; JetStream is the default and RabbitMQ is kept for legacy
+deployments, which set `MESSAGING_TRANSPORT=rabbitmq`. Existing RabbitMQ queue
 configuration and the Assistants API path remain available.
 
 ## Prerequisites and rollout
@@ -29,7 +30,7 @@ Every Phoenix worker needs these environment variables:
 | Variable | Value or meaning |
 | --- | --- |
 | `PLUGIN_TYPE` | One value from the worker table below |
-| `MESSAGING_TRANSPORT` | `jetstream` |
+| `MESSAGING_TRANSPORT` | `jetstream` (default); `rabbitmq` selects the legacy transport |
 | `NATS_URL` | Private NATS connection URL; JetStream stream `ALKEMIO` must exist |
 | `CORE_INTERNAL_URL` | Private Core h2c origin, for example `http://core:8081` |
 | `LLM_PROVIDER` | Platform provider: `mistral`, `openai`, or `anthropic` |
@@ -369,7 +370,7 @@ after a stalled or slowly progressing HTTP response.
 
 ## Legacy RabbitMQ compatibility
 
-The default `MESSAGING_TRANSPORT=rabbitmq` built-in store retains the original
+The legacy `MESSAGING_TRANSPORT=rabbitmq` built-in store retains the original
 `chromadb.HttpClient(host=..., port=..., settings=...)` configuration, including
 optional token authentication. It uses the client's original timeout behavior,
 `asyncio.to_thread` calls, three attempts and uncapped 1- and 2-second retry

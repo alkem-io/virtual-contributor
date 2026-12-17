@@ -95,7 +95,7 @@ async def test_store_failure_content_is_gated(traced_exporter, monkeypatch) -> N
         llm_base_url="http://local-model",
         tracing_enabled=True,
         tracing_otlp_endpoint="http://collector.internal/v1/traces",
-        tracing_capture_content=False,
+        tracing_capture_content=False, messaging_transport="rabbitmq",
     )
     configure_tracing(config, span_exporter=exporter)
     secret = "confidential-document-uri-must-not-export"

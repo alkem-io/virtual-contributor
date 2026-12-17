@@ -87,7 +87,7 @@ def _dependencies() -> dict:
 def _config(**changes) -> BaseConfig:
     values = {
         "plugin_type": "expert", "llm_model": "model-a",
-        "llm_base_url": "http://local",
+        "llm_base_url": "http://local", "messaging_transport": "rabbitmq",
         "expert_n_results": 8, "expert_min_score": 0.2,
         "expert_hierarchy_max_branches": 2,
         "expert_hierarchy_display_names_enabled": True,
@@ -252,20 +252,20 @@ def test_each_embedding_safety_control_mutation_changes_the_invariant_fingerprin
 
 
 def test_resolved_v6_composition_equates_unset_and_explicit_defaults() -> None:
-    unset = BaseConfig(plugin_type="expert", llm_base_url="http://local")
-    explicit = BaseConfig(plugin_type="expert", llm_base_url="http://local", llm_model="mistral-large-latest", embeddings_model_name="qwen3-embedding-8b")
+    unset = BaseConfig(plugin_type="expert", llm_base_url="http://local", messaging_transport="rabbitmq")
+    explicit = BaseConfig(plugin_type="expert", llm_base_url="http://local", llm_model="mistral-large-latest", embeddings_model_name="qwen3-embedding-8b", messaging_transport="rabbitmq")
     assert expert_composition_fingerprint(unset, _dependencies(), embeddings=_Embeddings()) == expert_composition_fingerprint(explicit, _dependencies(), embeddings=_Embeddings())
 
 
 def test_resolved_v6_composition_changes_with_effective_default() -> None:
-    resolved = resolve_expert_composition(BaseConfig(plugin_type="expert", llm_base_url="http://local")).authority
-    changed = resolve_expert_composition(BaseConfig(plugin_type="expert", llm_base_url="http://local", llm_model="another")).authority
+    resolved = resolve_expert_composition(BaseConfig(plugin_type="expert", llm_base_url="http://local", messaging_transport="rabbitmq")).authority
+    changed = resolve_expert_composition(BaseConfig(plugin_type="expert", llm_base_url="http://local", llm_model="another", messaging_transport="rabbitmq")).authority
     assert resolved.llm_model == "mistral-large-latest"
     assert resolved != changed
 
 
 def test_production_and_evaluation_share_resolved_composition() -> None:
-    config = BaseConfig(plugin_type="expert", llm_base_url="http://local")
+    config = BaseConfig(plugin_type="expert", llm_base_url="http://local", messaging_transport="rabbitmq")
     assert resolve_expert_composition(config).authority == resolve_expert_composition(config.model_copy()).authority
 
 

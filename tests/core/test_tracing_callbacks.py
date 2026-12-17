@@ -11,7 +11,7 @@ from core.tracing_callbacks import VCTracingCallbackHandler
 
 
 def _config() -> BaseConfig:
-    return BaseConfig(llm_base_url="http://local-model", tracing_enabled=True, tracing_otlp_endpoint="http://internal")
+    return BaseConfig(llm_base_url="http://local-model", tracing_enabled=True, tracing_otlp_endpoint="http://internal", messaging_transport="rabbitmq")
 
 
 def test_callback_lifecycle_and_usage(traced_exporter) -> None:

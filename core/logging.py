@@ -103,7 +103,7 @@ class _JetStreamHandler(logging.StreamHandler):
 
 
 def setup_logging(
-    level: str = "INFO", plugin_type: str = "", *, messaging_transport: str = "rabbitmq",
+    level: str = "INFO", plugin_type: str = "", *, messaging_transport: str = "jetstream",
 ) -> None:
     """Configure stdout JSON; JetStream admits only safe operational fields."""
     root = logging.getLogger()

@@ -575,7 +575,7 @@ async def test_answering_temperature_is_opt_in_at_the_call_site(path: str) -> No
 
 
 async def test_answering_temperature_does_not_leak_into_summarization_calls() -> None:
-    config = BaseConfig(llm_api_key="key", answering_llm_temperature=0.2)
+    config = BaseConfig(llm_api_key="key", answering_llm_temperature=0.2, messaging_transport="rabbitmq")
     llm = MockLLMPort(response="summary")
     await ExpertPlugin(
         llm, MockKnowledgeStorePort(), answering_temperature=config.answering_llm_temperature

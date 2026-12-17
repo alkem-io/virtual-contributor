@@ -30,6 +30,11 @@ JETSTREAM_ROLES = frozenset({
     "ingest-space", "ingest-website",
 })
 
+_LEGACY_TRANSPORT_HELP = (
+    "Set NATS_URL and CORE_INTERNAL_URL to run JetStream, "
+    "or set MESSAGING_TRANSPORT=rabbitmq to run the legacy transport."
+)
+
 
 class BaseConfig(BaseSettings):
     """Shared configuration consumed by every plugin.
@@ -43,7 +48,7 @@ class BaseConfig(BaseSettings):
     plugin_type: str = ""
     log_level: str = "INFO"
 
-    messaging_transport: Literal["rabbitmq", "jetstream"] = "rabbitmq"
+    messaging_transport: Literal["rabbitmq", "jetstream"] = "jetstream"
     nats_url: str | None = None
     core_internal_url: str | None = None
 
@@ -99,17 +104,30 @@ class BaseConfig(BaseSettings):
     @model_validator(mode="after")
     def _resolve_backward_compat_and_validate(self) -> BaseConfig:
         if self.messaging_transport == "jetstream":
-            if self.plugin_type == "libra-flow":
+            if (
+                self.plugin_type == "libra-flow"
+                and "messaging_transport" in self.model_fields_set
+            ):
                 raise ValueError(
                     "Unsupported PLUGIN_TYPE 'libra-flow' for MESSAGING_TRANSPORT=jetstream: "
-                    "the workshop flow now runs on the generic role with a saved prompt graph"
+                    "the workshop flow now runs on the generic role with a saved prompt graph. "
+                    + _LEGACY_TRANSPORT_HELP
                 )
             if self.plugin_type not in JETSTREAM_ROLES:
-                raise ValueError("Unsupported PLUGIN_TYPE for MESSAGING_TRANSPORT=jetstream")
+                raise ValueError(
+                    f"Unsupported PLUGIN_TYPE '{self.plugin_type}' for MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
             if not self.nats_url or not self.nats_url.strip():
-                raise ValueError("NATS_URL is required when MESSAGING_TRANSPORT=jetstream")
+                raise ValueError(
+                    "NATS_URL is required when MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
             if not self.core_internal_url or not self.core_internal_url.strip():
-                raise ValueError("CORE_INTERNAL_URL is required when MESSAGING_TRANSPORT=jetstream")
+                raise ValueError(
+                    "CORE_INTERNAL_URL is required when MESSAGING_TRANSPORT=jetstream. "
+                    + _LEGACY_TRANSPORT_HELP
+                )
 
         # Backward compatibility: fall back to legacy Mistral env vars
         if self.llm_provider == LLMProvider.mistral:

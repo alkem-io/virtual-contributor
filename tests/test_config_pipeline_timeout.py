@@ -12,6 +12,7 @@ def _make_config(**overrides) -> BaseConfig:
         "llm_api_key": "test-key",
         "llm_provider": "openai",
         "plugin_type": "generic",
+        "messaging_transport": "rabbitmq",
     }
     defaults.update(overrides)
     return BaseConfig(**defaults)

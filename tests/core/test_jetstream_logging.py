@@ -241,7 +241,7 @@ def test_failed_sink_does_not_report_the_raw_record(monkeypatch, capsys, failing
 
 
 def test_rabbitmq_keeps_existing_formatter(capsys):
-    setup_logging('INFO', 'generic')
+    setup_logging('INFO', 'generic', messaging_transport='rabbitmq')
     logging.getLogger('legacy').warning('legacy %s', 'detail', extra={'correlation_id': 'legacy-id'})
     event = json.loads(capsys.readouterr().out)
     assert event['message'] == 'legacy detail'

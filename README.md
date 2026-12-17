@@ -242,7 +242,7 @@ docker build -t alkemio/virtual-contributor .
 docker-compose up
 ```
 
-Each plugin runs in its own container from the same image, differentiated only by the `PLUGIN_TYPE` environment variable.
+Each plugin runs in its own container from the same image, differentiated only by the `PLUGIN_TYPE` environment variable. The compose stack runs the legacy RabbitMQ transport and sets `MESSAGING_TRANSPORT=rabbitmq` explicitly.
 
 ### Health checks
 
@@ -253,15 +253,16 @@ curl http://localhost:8080/readyz    # Readiness probe (RabbitMQ + plugin status
 
 ## Configuration
 
-Phoenix deployments can opt all six workers (`generic`, `expert`, `guidance`,
-`openai-assistant`, `ingest-space` and `ingest-website`) into JetStream with
-`MESSAGING_TRANSPORT=jetstream`, `NATS_URL` and `CORE_INTERNAL_URL`. Each worker
-uses its own subject and durable consumer; generic retains `vc-engine-generic`.
-The workshop is the graph in `docs/prompt-graphs/workshop-design.json` saved on
-a generic contributor. See [Phoenix workers](docs/phoenix-workers.md) for exact
-environment settings, query and ingestion contracts, Responses migration,
-workshop graph configuration and rollout prerequisites. RabbitMQ remains the
-default transport.
+JetStream is the default transport; RabbitMQ is kept for legacy deployments.
+All six workers (`generic`, `expert`, `guidance`, `openai-assistant`,
+`ingest-space` and `ingest-website`) use JetStream with `NATS_URL` and
+`CORE_INTERNAL_URL`. Each worker uses its own subject and durable consumer;
+generic retains `vc-engine-generic`. A deployment using the legacy transport
+must set `MESSAGING_TRANSPORT=rabbitmq`. The workshop is the graph in
+`docs/prompt-graphs/workshop-design.json` saved on a generic contributor. See
+[Phoenix workers](docs/phoenix-workers.md) for exact environment settings, query
+and ingestion contracts, Responses migration, workshop graph configuration and
+rollout prerequisites.
 
 All configuration is via environment variables (or `.env` file). See `.env.example` for a complete reference.
 

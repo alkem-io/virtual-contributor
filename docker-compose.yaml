@@ -20,6 +20,7 @@ services:
     depends_on: [rabbitmq, chromadb]
     environment:
       PLUGIN_TYPE: expert
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-engine-expert
       RABBITMQ_RESULT_QUEUE: virtual-contributor-invoke-engine-result
@@ -38,6 +39,7 @@ services:
     depends_on: [rabbitmq, chromadb]
     environment:
       PLUGIN_TYPE: generic
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-engine-generic
       RABBITMQ_RESULT_QUEUE: virtual-contributor-invoke-engine-result
@@ -58,6 +60,7 @@ services:
     depends_on: [rabbitmq, chromadb]
     environment:
       PLUGIN_TYPE: guidance
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-engine-guidance
       RABBITMQ_RESULT_QUEUE: virtual-contributor-invoke-engine-result
@@ -73,6 +76,7 @@ services:
     depends_on: [rabbitmq]
     environment:
       PLUGIN_TYPE: openai-assistant
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-engine-openai-assistant
       RABBITMQ_RESULT_QUEUE: virtual-contributor-invoke-engine-result
@@ -84,6 +88,7 @@ services:
     depends_on: [rabbitmq, chromadb]
     environment:
       PLUGIN_TYPE: ingest-website
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-ingest-website
       RABBITMQ_RESULT_QUEUE: virtual-contributor-ingest-website-result
@@ -101,6 +106,7 @@ services:
     depends_on: [rabbitmq, chromadb]
     environment:
       PLUGIN_TYPE: ingest-space
+      MESSAGING_TRANSPORT: rabbitmq
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_QUEUE: virtual-contributor-ingest-body-of-knowledge
       RABBITMQ_RESULT_QUEUE: virtual-contributor-ingest-body-of-knowledge-result

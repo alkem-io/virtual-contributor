@@ -7,7 +7,7 @@ from main import _mask_sensitive
 
 
 def _config(**values) -> BaseConfig:
-    return BaseConfig(llm_base_url="http://local-model", **values)
+    return BaseConfig(llm_base_url="http://local-model", messaging_transport="rabbitmq", **values)
 
 
 def test_tracing_defaults_are_dark() -> None:

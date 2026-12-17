@@ -33,7 +33,7 @@ async def generate_synthetic_test_set(
     from langchain_openai import OpenAIEmbeddings
     from langchain_core.documents import Document
 
-    config = BaseConfig()
+    config = BaseConfig(messaging_transport="rabbitmq")
 
     # Create LLM adapter to get the LangChain chat model
     llm_adapter = create_llm_adapter(config)

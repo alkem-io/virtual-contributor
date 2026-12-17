@@ -55,7 +55,7 @@ def _tracing_config():
         llm_base_url="http://local-model",
         tracing_enabled=True,
         tracing_otlp_endpoint="http://collector.internal/v1/traces",
-        tracing_content_max_chars=100,
+        tracing_content_max_chars=100, messaging_transport="rabbitmq",
     )
 
 

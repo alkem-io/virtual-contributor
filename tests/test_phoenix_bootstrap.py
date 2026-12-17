@@ -82,6 +82,45 @@ async def test_bootstrap_invokes_real_plugin_without_external_services(monkeypat
     graphql.assert_not_called()
 
 
+@pytest.mark.parametrize('plugin_type', [
+    'generic', 'expert', 'guidance', 'openai-assistant',
+    'ingest-space', 'ingest-website', 'libra-flow',
+])
+async def test_explicit_rabbitmq_bootstrap_starts_legacy_plugins(monkeypatch, plugin_type):
+    from core.adapters.rabbitmq import RabbitMQAdapter
+
+    for name in ('NATS_URL', 'CORE_INTERNAL_URL'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('PLUGIN_TYPE', plugin_type)
+    monkeypatch.setenv('MESSAGING_TRANSPORT', 'rabbitmq')
+    monkeypatch.setenv('LLM_API_KEY', 'test')
+    monkeypatch.setenv('RABBITMQ_QUEUE', f'legacy-{plugin_type}')
+    consumed = []
+
+    def wire(_config, container, *_args):
+        container.register(LLMPort, MockLLMPort())
+        container.register(KnowledgeStorePort, MockKnowledgeStorePort())
+        container.register(EmbeddingsPort, MockEmbeddingsPort())
+        container.register(OpenAIAssistantAdapter, OpenAIAssistantAdapter())
+
+    monkeypatch.setattr(main, '_create_adapters', wire)
+    monkeypatch.setattr(RabbitMQAdapter, 'connect', AsyncMock())
+    async def consume(self, queue, _callback):
+        consumed.append(queue)
+    monkeypatch.setattr(RabbitMQAdapter, 'consume_with_message', consume)
+    monkeypatch.setattr(RabbitMQAdapter, 'close', AsyncMock())
+    monkeypatch.setattr(RabbitMQAdapter, 'is_connected', lambda self: True)
+    monkeypatch.setattr(main.HealthServer, 'start', AsyncMock())
+    monkeypatch.setattr(main.HealthServer, 'stop', AsyncMock())
+    monkeypatch.setattr(asyncio.get_running_loop(), 'add_signal_handler', lambda _signum, stop: stop())
+
+    config = main._load_config()
+
+    assert config.messaging_transport == 'rabbitmq'
+    await main._run(config)
+    assert consumed == [f'legacy-{plugin_type}']
+
+
 async def test_generic_starts_and_answers_plain_query_when_configured_store_is_unreachable(monkeypatch):
     from core.adapters.chromadb import ChromaDBAdapter
 

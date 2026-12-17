@@ -21,7 +21,7 @@ class TestProviderResolution:
     @patch(_MISTRAL)
     def test_resolves_mistral(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="mistral", llm_api_key="key")
+        config = BaseConfig(llm_provider="mistral", llm_api_key="key", messaging_transport="rabbitmq")
         adapter = create_llm_adapter(config)
         assert adapter is not None
         mock_cls.assert_called_once()
@@ -29,7 +29,7 @@ class TestProviderResolution:
     @patch(_OPENAI)
     def test_resolves_openai(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key")
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", messaging_transport="rabbitmq")
         adapter = create_llm_adapter(config)
         assert adapter is not None
         mock_cls.assert_called_once()
@@ -37,7 +37,7 @@ class TestProviderResolution:
     @patch(_ANTHROPIC)
     def test_resolves_anthropic(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="anthropic", llm_api_key="key")
+        config = BaseConfig(llm_provider="anthropic", llm_api_key="key", messaging_transport="rabbitmq")
         adapter = create_llm_adapter(config)
         assert adapter is not None
         mock_cls.assert_called_once()
@@ -49,7 +49,7 @@ class TestDefaultModels:
     @patch(_MISTRAL)
     def test_mistral_default_model(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="mistral", llm_api_key="key")
+        config = BaseConfig(llm_provider="mistral", llm_api_key="key", messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["model"] == DEFAULT_MODELS[LLMProvider.mistral]
@@ -57,7 +57,7 @@ class TestDefaultModels:
     @patch(_OPENAI)
     def test_openai_default_model(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key")
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["model"] == DEFAULT_MODELS[LLMProvider.openai]
@@ -65,7 +65,7 @@ class TestDefaultModels:
     @patch(_ANTHROPIC)
     def test_anthropic_default_model(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="anthropic", llm_api_key="key")
+        config = BaseConfig(llm_provider="anthropic", llm_api_key="key", messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["model"] == DEFAULT_MODELS[LLMProvider.anthropic]
@@ -73,7 +73,7 @@ class TestDefaultModels:
     @patch(_OPENAI)
     def test_custom_model_overrides_default(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_model="gpt-4-turbo")
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_model="gpt-4-turbo", messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["model"] == "gpt-4-turbo"
@@ -85,7 +85,7 @@ class TestGenerationParamPassthrough:
     @patch(_OPENAI)
     def test_temperature_passthrough(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_temperature=0.5)
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_temperature=0.5, messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["temperature"] == 0.5
@@ -93,7 +93,7 @@ class TestGenerationParamPassthrough:
     @patch(_OPENAI)
     def test_max_tokens_passthrough(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_max_tokens=2048)
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_max_tokens=2048, messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["max_tokens"] == 2048
@@ -101,7 +101,7 @@ class TestGenerationParamPassthrough:
     @patch(_OPENAI)
     def test_top_p_passthrough(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_top_p=0.9)
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_top_p=0.9, messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["top_p"] == 0.9
@@ -109,7 +109,7 @@ class TestGenerationParamPassthrough:
     @patch(_OPENAI)
     def test_timeout_passthrough(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_timeout=60)
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", llm_timeout=60, messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs["timeout"] == 60
@@ -117,7 +117,7 @@ class TestGenerationParamPassthrough:
     @patch(_OPENAI)
     def test_none_params_not_passed(self, mock_cls: MagicMock) -> None:
         mock_cls.return_value = MagicMock()
-        config = BaseConfig(llm_provider="openai", llm_api_key="key")
+        config = BaseConfig(llm_provider="openai", llm_api_key="key", messaging_transport="rabbitmq")
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
         assert "temperature" not in call_kwargs
@@ -130,7 +130,7 @@ class TestUnsupportedProvider:
 
     def test_invalid_provider_raises(self) -> None:
         with pytest.raises(ValueError):
-            BaseConfig(llm_provider="gemini", llm_api_key="key")
+            BaseConfig(llm_provider="gemini", llm_api_key="key", messaging_transport="rabbitmq")
 
 
 class TestBaseUrlPassthrough:
@@ -142,7 +142,7 @@ class TestBaseUrlPassthrough:
         config = BaseConfig(
             llm_provider="openai",
             llm_api_key="key",
-            llm_base_url="http://localhost:8000/v1",
+            llm_base_url="http://localhost:8000/v1", messaging_transport="rabbitmq",
         )
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]
@@ -154,7 +154,7 @@ class TestBaseUrlPassthrough:
         mock_cls.return_value = MagicMock()
         config = BaseConfig(
             llm_provider="openai",
-            llm_base_url="http://localhost:8000/v1",
+            llm_base_url="http://localhost:8000/v1", messaging_transport="rabbitmq",
         )
         create_llm_adapter(config)
         call_kwargs = mock_cls.call_args[1]

@@ -303,7 +303,7 @@ class _PluginTypeProbe(BaseSettings):
     model_config = BaseConfig.model_config
 
     plugin_type: str = ""
-    messaging_transport: str = "rabbitmq"
+    messaging_transport: str = "jetstream"
 
 
 def _load_config() -> BaseConfig:

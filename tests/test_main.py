@@ -24,7 +24,7 @@ def test_answering_settings_are_injected_when_plugin_signature_declares_them() -
     config = BaseConfig(
         llm_api_key="key",
         answering_llm_temperature=0.2,
-        answering_chain_of_thought_enabled=False,
+        answering_chain_of_thought_enabled=False, messaging_transport="rabbitmq",
     )
     deps: dict[str, object] = {}
 
@@ -40,7 +40,7 @@ def test_answering_settings_are_in_startup_config_log(caplog) -> None:
     config = BaseConfig(
         llm_api_key="key",
         answering_llm_temperature=0.2,
-        answering_chain_of_thought_enabled=False,
+        answering_chain_of_thought_enabled=False, messaging_transport="rabbitmq",
     )
 
     with caplog.at_level(logging.INFO):

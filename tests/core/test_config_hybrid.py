@@ -8,7 +8,7 @@ from core.config import BaseConfig
 
 
 def _config(**overrides) -> BaseConfig:
-    base = {"llm_api_key": "k", "llm_model": "m"}
+    base = {"llm_api_key": "k", "llm_model": "m", "messaging_transport": "rabbitmq"}
     base.update(overrides)
     return BaseConfig(**base)  # type: ignore[arg-type]
 

@@ -744,7 +744,7 @@ def test_comparison_rejects_each_embedding_safety_control_mismatch(field, varied
     def _invariant(**changes) -> str:
         config = BaseConfig(
             plugin_type="expert", llm_model="model-a",
-            llm_base_url="http://local", **changes,
+            llm_base_url="http://local", messaging_transport="rabbitmq", **changes,
         )
         return expert_composition_fingerprint(
             resolve_expert_composition(config).authority
