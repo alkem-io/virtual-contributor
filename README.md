@@ -196,7 +196,7 @@ virtual-contributor/
 ├── Dockerfile                         # Distroless build: 3.13-slim-trixie builder -> distroless/python3-debian13
 ├── docker/
 │   ├── native-imports.py              # Derives native-extension modules from poetry.lock
-│   └── image-verify.sh                # Persisted regression: structure, interpreter match, imports, 6-plugin matrix
+│   └── image-verify.sh                # Persisted regression: structure, interpreter match, imports, legacy-transport 6-plugin matrix
 ├── docker-compose.yaml                # All services from one image
 ├── poetry.lock                        # Committed — lock-only installs, `poetry check --lock` gated
 ├── pyproject.toml                     # Poetry config + test/coverage settings
@@ -596,8 +596,10 @@ docker build -t alkemio/virtual-contributor .
 
 # Persisted regression (US3 contract `vc-runtime-image`): structure, interpreter
 # match, every native-extension import from poetry.lock, and a live six-plugin
-# start matrix (expert, generic, guidance, openai-assistant, ingest_website,
-# ingest_space) against RabbitMQ + ChromaDB.
+# start matrix for the legacy RabbitMQ transport (expert, generic, guidance,
+# openai-assistant, ingest_website, ingest_space) against RabbitMQ + ChromaDB.
+# The JetStream roles' start and shutdown, and refusal of the retired role, are
+# verified by the cross-service image check in the workspace specification.
 docker/image-verify.sh alkemio/virtual-contributor
 ```
 
