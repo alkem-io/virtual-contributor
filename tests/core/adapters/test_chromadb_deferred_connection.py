@@ -42,16 +42,19 @@ def mock_client():
 async def test_deferred_connection_does_not_block_event_loop(monkeypatch, operation):
     entered, release = threading.Event(), threading.Event()
     progress_while_connecting = None
+    construction_thread = None
+    loop_thread = threading.current_thread()
     attempts = 0
     client = mock_client()
 
     def create_client(*_args):
-        nonlocal attempts
+        nonlocal attempts, construction_thread
         attempts += 1
         if attempts == 1:
             raise ValueError('Could not connect to a Chroma server. Are you sure it is running?')
+        construction_thread = threading.current_thread()
         entered.set()
-        assert release.wait(5), 'test never released connection establishment'
+        assert release.wait(10), 'test never released connection establishment'
         return client
 
     monkeypatch.setattr(ChromaDBAdapter, '_create_client', create_client)
@@ -59,27 +62,21 @@ async def test_deferred_connection_does_not_block_event_loop(monkeypatch, operat
         'chroma.test', embeddings=MockEmbeddingsPort(), defer_connect_errors=True,
     )
 
-    # Release a blocked event loop so a failure is visible instead of hanging.
-    def watchdog():
-        if entered.wait(2):
-            release.wait(0.5)
-            release.set()
-
-    threading.Thread(target=watchdog, daemon=True).start()
-
     async def observe():
         nonlocal progress_while_connecting
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, 10)
         progress_while_connecting = not release.is_set()
         release.set()
 
     call = asyncio.create_task(make_call(adapter, operation))
     observer = asyncio.create_task(observe())
     try:
-        await asyncio.wait_for(asyncio.gather(call, observer), timeout=2)
+        await asyncio.wait_for(asyncio.gather(call, observer), timeout=10)
     finally:
         release.set()
     assert progress_while_connecting is True
+    assert construction_thread is not None
+    assert construction_thread is not loop_thread
     assert attempts == 2
 
 
